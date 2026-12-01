@@ -215,7 +215,7 @@ def fill_template(template_bytes, finance, energy, kospi_bmp, kosdaq_bmp, now, c
     store.write("PrvText", preview.encode("utf-16-le"))
     store.write("BinData/BIN0001.bmp", compress(kospi_bmp))
     store.write("BinData/BIN0002.bmp", compress(kosdaq_bmp))
-if top_png: store.write("BinData/BIN0003.png", top_png)
+    if top_png: store.write("BinData/BIN0003.png", top_png)
 
     
     try:
