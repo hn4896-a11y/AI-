@@ -151,7 +151,7 @@ def build_values(finance, energy, now):
     return cmp
 
 
-def fill_template(template_bytes, finance, energy, kospi_bmp, kosdaq_bmp, now, check_hash=True):
+def fill_template(template_bytes, finance, energy, kospi_bmp, kosdaq_bmp, now, check_hash=True, top_png=None):
     """양식에 값을 채운 HWP 바이트를 돌려준다."""
     if check_hash and hashlib.sha256(template_bytes).hexdigest().upper() != TEMPLATE_SHA256:
         raise ValueError("기본 양식이 변경되었습니다. 제공된 template.hwp를 사용해 주세요.")
@@ -215,6 +215,9 @@ def fill_template(template_bytes, finance, energy, kospi_bmp, kosdaq_bmp, now, c
     store.write("PrvText", preview.encode("utf-16-le"))
     store.write("BinData/BIN0001.bmp", compress(kospi_bmp))
     store.write("BinData/BIN0002.bmp", compress(kosdaq_bmp))
+if top_png: store.write("BinData/BIN0003.png", top_png)
+
+    
     try:
         store.remove("PrvImage")
     except KeyError:
