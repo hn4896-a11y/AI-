@@ -16,6 +16,9 @@ from bs4 import BeautifulSoup
 import kepco_collect
 import kepco_hwp
 import kepco_images
+import kepco_top
+
+
 from data_services import (
     fetch_keywords,
     fetch_headlines,
@@ -266,10 +269,11 @@ def kepco_generate():
     kospi_img = kepco_images.render_kospi(idx["kospi"])
     kosdaq_img = kepco_images.render_kosdaq(idx["kosdaq"])
     template = load_kepco_template()
+    top_png = kepco_top.from_state(ss, template)
     hwp = kepco_hwp.fill_template(
         template, finance, energy,
         kepco_hwp.to_bmp(kospi_img, 254, 70), kepco_hwp.to_bmp(kosdaq_img, 218, 66),
-        now.replace(tzinfo=None))
+        now.replace(tzinfo=None), top_png=top_png)
 
     def b64(im):
         buf = io.BytesIO()
@@ -1218,6 +1222,7 @@ elif st.session_state.page == "efficiency":
                     elif ss.get(f"kp_{key}_date"):
                         st.caption(f"{label} 자료일: {ss[f'kp_{key}_date']}")
 
+                kepco_top.render_options(st, load_kepco_template())
                 if st.button("② 한글 보고서 만들기", key="kp_generate", type="primary"):
                     try:
                         with st.spinner("한글 양식에 값을 채우는 중..."):
