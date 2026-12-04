@@ -17,15 +17,31 @@ top_images 폴더(app.py 와 같은 위치)에 상단 이미지를 여러 개 �
 - 화면에서 이미지를 올려 두기만 하고 저장하지 않으면 이번 보고서에만 쓰입니다.
 - 아무것도 고르지 않으면 양식의 기본 이미지가 그대로 들어갑니다.
 이 폴더를 GitHub 저장소에 올려 두면 앱이 다시 시작돼도 유지됩니다.
+폴더에는 PNG·JPG·WEBP 이미지를 크기에 상관없이 그냥 넣어 두면 됩니다(양식 크기에 맞게 자동 변환).
+
+[이미지 저장소 연결 (선택)]
+Streamlit 앱 설정(Secrets)에 아래 값을 넣으면, 앱 화면에서 저장한 이미지가 GitHub의 "이미지 전용 저장소"에
+바로 영구 보관됩니다(앱을 다시 시작해도 유지). 값이 없으면 위의 폴더 방식으로만 동작합니다.
+    GITHUB_TOKEN = "github_pat_..."              (이미지 저장소 하나에만 Contents 읽기/쓰기 권한)
+    GITHUB_IMAGE_REPO = "아이디/저장소이름"
+    GITHUB_IMAGE_BRANCH = "main"                  (생략하면 main)
+이미지 전용 저장소는 앱 코드 저장소와 따로 만들어야 저장할 때 앱이 다시 시작되지 않습니다.
 """
 import base64
+import hashlib
 import io
 import re
 import struct
+import time
 import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageColor, ImageOps
+
+try:
+    import requests
+except Exception:   # 없어도 폴더 방식은 동작
+    requests = None
 
 from kepco_cfb import CFB
 from kepco_hwp import expand, parse_records
@@ -36,6 +52,12 @@ ACTIVE_FILE = "_active.txt"                                 # 고른 이미지 �
 DEFAULT_LABEL = "(양식 기본 이미지)"
 DEFAULT_TOKEN = "__default__"
 MAX_IMAGES = 30
+IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")   # 폴더에서 인식하는 이미지 형식
+_CONV_CACHE = {}
+REMOTE_DIR = "top_images"      # 이미지 저장소 안의 폴더 이름
+REMOTE_TTL = 60                # 이미지 목록을 다시 물어보는 간격(초)
+_REMOTE = {"t": 0.0, "files": None, "error": "", "data": {}}
+_CONF_OVERRIDE = None          # 시험용
 STORED_PX = (1294, 304)           # 양식에 들어 있는 그림의 픽셀 수 (바꾸지 않음)
 DEFAULT_FRAME = (62078, 14173)    # 한글 단위 (가로, 세로)
 MM_PER_UNIT = 25.4 / 7200
@@ -134,58 +156,284 @@ def _img_path(name):
     return LIB_DIR / f"{name}.png"
 
 
-def list_images():
-    """저장된 이미지 이름 목록 (이름순)."""
+def _find_file(name):
+    """폴더에서 이름이 같은 이미지 파일을 찾는다 (PNG 우선)."""
     try:
-        return sorted(p.stem for p in LIB_DIR.glob("*.png") if not p.stem.startswith("_"))
+        found = [p for p in LIB_DIR.glob("*") if p.stem == name and p.suffix.lower() in IMG_EXTS]
     except Exception:
-        return []
+        return None
+    found.sort(key=lambda p: (p.suffix.lower() != ".png", p.suffix.lower()))
+    return found[0] if found else None
 
 
-def load_image(name):
-    """저장된 이미지(PNG 바이트). 없거나 크기가 맞지 않으면 None."""
+# ---------------- GitHub 이미지 저장소 (선택) ----------------
+def _remote_conf():
+    """Secrets 에 넣은 설정을 읽는다. 없으면 None."""
+    if _CONF_OVERRIDE is not None:
+        return _CONF_OVERRIDE or None
     try:
-        data = _img_path(name).read_bytes()
-        with Image.open(io.BytesIO(data)) as im:
-            if im.size != STORED_PX:
-                return None
-        return data
+        import streamlit as st
+        tok = st.secrets.get("GITHUB_TOKEN")
+        repo = st.secrets.get("GITHUB_IMAGE_REPO")
+        branch = st.secrets.get("GITHUB_IMAGE_BRANCH", "main")
+    except Exception:
+        return None
+    if tok and repo:
+        return str(tok).strip(), str(repo).strip(), str(branch or "main").strip()
+    return None
+
+
+def secret_status():
+    """연결 점검용: (Secrets 를 읽었는지, 토큰 있음, 저장소 이름 있음). 값 자체는 다루지 않는다."""
+    if _CONF_OVERRIDE is not None:
+        return True, bool(_CONF_OVERRIDE), bool(_CONF_OVERRIDE)
+    try:
+        import streamlit as st
+        return True, bool(st.secrets.get("GITHUB_TOKEN")), bool(st.secrets.get("GITHUB_IMAGE_REPO"))
+    except Exception:
+        return False, False, False
+
+
+def remote_info():
+    """화면 안내용: (저장소 이름 또는 None, 마지막 오류 문구)"""
+    conf = _remote_conf()
+    return (conf[1] if conf else None), _REMOTE.get("error", "")
+
+
+def _gh(conf, method, path, raw=False, json_body=None):
+    if requests is None:
+        raise RuntimeError("requests 라이브러리가 없습니다")
+    token, repo, branch = conf
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    url = f"https://api.github.com/repos/{repo}/contents/{path}"
+    params = {"ref": branch} if method == "GET" else None
+    return requests.request(method, url, headers=headers, params=params, json=json_body, timeout=20)
+
+
+def _blob_sha(data):
+    h = hashlib.sha1(b"blob %d\0" % len(data))
+    h.update(data)
+    return h.hexdigest()
+
+
+def _remote_files(force=False):
+    """이미지 저장소 폴더의 파일 목록 {파일이름: {'sha':..}}. 짧은 시간 동안은 기억해 둔다."""
+    conf = _remote_conf()
+    if not conf:
+        return {}
+    now = time.time()
+    if not force and _REMOTE["files"] is not None and now - _REMOTE["t"] < REMOTE_TTL:
+        return _REMOTE["files"]
+    try:
+        r = _gh(conf, "GET", REMOTE_DIR)
+        if r.status_code == 404:
+            files = {}
+        elif r.status_code == 200:
+            files = {it["name"]: {"sha": it["sha"]} for it in r.json() if it.get("type") == "file"}
+        else:
+            raise RuntimeError(_http_error(r))
+        _REMOTE.update(files=files, t=now, error="")
+    except Exception as exc:
+        _REMOTE["error"] = f"이미지 저장소에 연결하지 못했습니다: {exc}"
+        _REMOTE["t"] = now
+        files = _REMOTE["files"] or {}
+        _REMOTE["files"] = files
+    return files
+
+
+def _http_error(r):
+    hints = {401: "토큰이 올바르지 않거나 만료됐습니다", 403: "토큰 권한(Contents 읽기/쓰기)을 확인해 주세요",
+             404: "저장소 이름이나 토큰의 저장소 접근 권한을 확인해 주세요", 409: "저장 충돌이 생겼습니다. 잠시 뒤 다시 시도해 주세요",
+             422: "저장소 상태가 맞지 않습니다. 새로고침 후 다시 시도해 주세요"}
+    return f"GitHub 응답 {r.status_code}: {hints.get(r.status_code, '요청을 처리하지 못했습니다')}"
+
+
+def _remote_find(name):
+    """저장소에서 이름이 같은 이미지 (파일이름, 정보). 없으면 None."""
+    files = _remote_files()
+    found = [(fn, inf) for fn, inf in files.items()
+             if Path(fn).stem == name and Path(fn).suffix.lower() in IMG_EXTS]
+    found.sort(key=lambda x: (Path(x[0]).suffix.lower() != ".png", x[0]))
+    return found[0] if found else None
+
+
+def _remote_read(filename, info):
+    cache = _REMOTE["data"]
+    if info["sha"] in cache:
+        return cache[info["sha"]]
+    conf = _remote_conf()
+    r = _gh(conf, "GET", f"{REMOTE_DIR}/{filename}", raw=True)
+    if r.status_code != 200:
+        raise RuntimeError(_http_error(r))
+    if len(cache) > 12:
+        cache.clear()
+    cache[info["sha"]] = r.content
+    return r.content
+
+
+def _remote_put(filename, data, message):
+    conf = _remote_conf()
+    info = _remote_files().get(filename)
+    body = {"message": message, "content": base64.b64encode(data).decode("ascii"), "branch": conf[2]}
+    if info:
+        body["sha"] = info["sha"]
+    r = _gh(conf, "PUT", f"{REMOTE_DIR}/{filename}", json_body=body)
+    if r.status_code == 422 and info is None:     # 목록이 오래돼 이미 있는 파일일 수 있음
+        info = _remote_files(force=True).get(filename)
+        if info:
+            body["sha"] = info["sha"]
+            r = _gh(conf, "PUT", f"{REMOTE_DIR}/{filename}", json_body=body)
+    if r.status_code not in (200, 201):
+        raise RuntimeError(_http_error(r))
+    _remote_files(force=True)
+
+
+def _remote_delete(filename, message):
+    conf = _remote_conf()
+    info = _remote_files(force=True).get(filename)
+    if not info:
+        return
+    r = _gh(conf, "DELETE", f"{REMOTE_DIR}/{filename}", json_body={"message": message, "sha": info["sha"], "branch": conf[2]})
+    if r.status_code not in (200, 204):
+        raise RuntimeError(_http_error(r))
+    _remote_files(force=True)
+
+
+# ---------------- 이미지 목록 ----------------
+def list_images():
+    """저장된 이미지 이름 목록 (이름순). 폴더(앱)와 이미지 저장소의 PNG·JPG·WEBP를 모두 인식한다."""
+    names = set()
+    try:
+        names |= {p.stem for p in LIB_DIR.glob("*") if p.suffix.lower() in IMG_EXTS}
+    except Exception:
+        pass
+    names |= {Path(fn).stem for fn in _remote_files() if Path(fn).suffix.lower() in IMG_EXTS}
+    return sorted(n for n in names if not n.startswith("_"))
+
+
+def _to_ready(data):
+    """한글에 넣을 1294x304 PNG로 맞춘다 (이미 맞으면 그대로)."""
+    with Image.open(io.BytesIO(data)) as im:
+        ready = im.format == "PNG" and im.size == STORED_PX
+    return data if ready else build_top_png(io.BytesIO(data))[0]
+
+
+def _cached(key, make):
+    if key in _CONV_CACHE:
+        return _CONV_CACHE[key]
+    val = make()
+    if len(_CONV_CACHE) > 12:
+        _CONV_CACHE.clear()
+    _CONV_CACHE[key] = val
+    return val
+
+
+def _load_local(name):
+    p = _find_file(name)
+    if p is None:
+        return None
+    try:
+        key = ("local", str(p), p.stat().st_mtime_ns, p.stat().st_size)
+        return _cached(key, lambda: _to_ready(p.read_bytes()))
     except Exception:
         return None
 
 
+def load_image(name):
+    """저장된 이미지를 한글에 넣을 PNG(1294x304) 바이트로 돌려준다. 못 읽으면 None.
+
+    이미지 저장소에 있으면 거기서, 없으면 앱 폴더에서 읽는다.
+    크기·형식이 다른 이미지(예: 새로 올린 JPG)는 '꽉 채우기'로 자동 변환한다.
+    """
+    hit = _remote_find(name)
+    if hit:
+        filename, info = hit
+        try:
+            return _cached(("remote", info["sha"]), lambda: _to_ready(_remote_read(filename, info)))
+        except Exception as exc:
+            _REMOTE["error"] = f"이미지 저장소에서 '{name}'을(를) 읽지 못했습니다: {exc}"
+    return _load_local(name)
+
+
 def save_image(name, png):
-    """목록에 저장한다. 같은 이름이 있으면 덮어쓴다. 돌려주는 값: 'saved' 또는 'same'."""
+    """목록에 저장한다. 같은 이름이 있으면 덮어쓴다.
+
+    돌려주는 값: 'saved'(저장), 'same'(같은 내용이라 변경 없음),
+    'temp'(이미지 저장소에 저장하지 못해 이 앱 안에만 임시 저장 — 오류는 remote_info() 로 확인)
+    """
     names = list_images()
     if name not in names and len(names) >= MAX_IMAGES:
         raise ValueError(f"이미지는 최대 {MAX_IMAGES}개까지 저장할 수 있습니다. 안 쓰는 이미지를 삭제해 주세요.")
+    if _remote_conf():
+        filename = f"{name}.png"
+        info = _remote_files().get(filename)
+        if info and info["sha"] == _blob_sha(png):
+            return "same"
+        try:
+            _remote_put(filename, png, f"상단 이미지 저장: {name}")
+            return "saved"
+        except Exception as exc:
+            _REMOTE["error"] = f"이미지 저장소에 저장하지 못했습니다: {exc}"
+            result = "temp"
+    else:
+        result = None
     LIB_DIR.mkdir(parents=True, exist_ok=True)
-    same = load_image(name) == png
+    same = _load_local(name) == png
     tmp = _img_path(name).with_name(name + ".png.tmp")
     tmp.write_bytes(png)
     tmp.replace(_img_path(name))
-    return "same" if same else "saved"
+    return result or ("same" if same else "saved")
 
 
 def delete_image(name):
+    """삭제한다. 돌려주는 값: 문제가 있으면 안내 문구, 정상이면 빈 문자열."""
+    problem = ""
+    if _remote_conf():
+        try:
+            for fn in [fn for fn in _remote_files(force=True) if Path(fn).stem == name and Path(fn).suffix.lower() in IMG_EXTS]:
+                _remote_delete(fn, f"상단 이미지 삭제: {name}")
+        except Exception as exc:
+            problem = f"이미지 저장소에서 지우지 못했습니다: {exc}"
     try:
-        _img_path(name).unlink()
-    except FileNotFoundError:
+        for p in LIB_DIR.glob("*"):
+            if p.stem == name and p.suffix.lower() in IMG_EXTS:
+                p.unlink()
+    except Exception:
         pass
+    return problem
 
 
 def get_active():
     """고정(선택)된 이미지 이름. 없으면 None(양식 기본 이미지)."""
-    try:
-        name = (LIB_DIR / ACTIVE_FILE).read_text(encoding="utf-8").strip()
-    except Exception:
-        return None
+    name = ""
+    if _remote_conf() and ACTIVE_FILE in _remote_files():
+        try:
+            name = _remote_read(ACTIVE_FILE, _remote_files()[ACTIVE_FILE]).decode("utf-8").strip()
+        except Exception:
+            name = ""
+    if not name:
+        try:
+            name = (LIB_DIR / ACTIVE_FILE).read_text(encoding="utf-8").strip()
+        except Exception:
+            return None
     return name if name and name != DEFAULT_TOKEN and name in list_images() else None
 
 
 def set_active(name):
+    value = (name or DEFAULT_TOKEN)
+    if _remote_conf():
+        try:
+            if get_active() != name or ACTIVE_FILE not in _remote_files():
+                _remote_put(ACTIVE_FILE, value.encode("utf-8"), f"상단 이미지 선택: {value}")
+            return
+        except Exception as exc:
+            _REMOTE["error"] = f"선택 정보를 이미지 저장소에 저장하지 못했습니다: {exc}"
     LIB_DIR.mkdir(parents=True, exist_ok=True)
-    (LIB_DIR / ACTIVE_FILE).write_text(name or DEFAULT_TOKEN, encoding="utf-8")
+    (LIB_DIR / ACTIVE_FILE).write_text(value, encoding="utf-8")
 
 
 def library_zip():
@@ -193,7 +441,9 @@ def library_zip():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
         for n in list_images():
-            zf.write(_img_path(n), f"top_images/{n}.png")
+            data = load_image(n)
+            if data:
+                zf.writestr(f"top_images/{n}.png", data)
         active = get_active()
         zf.writestr(f"top_images/{ACTIVE_FILE}", active or DEFAULT_TOKEN)
     return buf.getvalue()
@@ -278,12 +528,14 @@ def render_options(st, template_bytes):
         name = ss.get("kp_top_choice")
         try:
             if name and name != DEFAULT_LABEL:
-                delete_image(name)
+                problem = delete_image(name)
                 set_active(None)
                 ss["kp_top_choice"] = DEFAULT_LABEL
-                ss["kp_top_status"] = (
-                    f"'{name}' 이미지를 삭제했습니다. 저장소(GitHub)의 top_images 폴더에 같은 이미지가 있으면 "
-                    "앱이 다시 시작될 때 다시 나타나니, 완전히 지우려면 GitHub에서도 지워 주세요."
+                ss["kp_top_status"] = problem or (
+                    f"'{name}' 이미지를 삭제했습니다."
+                    + ("" if _remote_conf() else
+                       " 저장소(GitHub)의 top_images 폴더에 같은 이미지가 있으면 앱이 다시 시작될 때 다시 나타나니, "
+                       "완전히 지우려면 GitHub에서도 지워 주세요.")
                 )
         except Exception as exc:
             ss["kp_top_status"] = f"삭제하지 못했습니다: {exc}"
@@ -300,10 +552,18 @@ def render_options(st, template_bytes):
             set_active(name)
             ss["kp_top_choice"] = name
             ss["kp_top_up_n"] = ss.get("kp_top_up_n", 0) + 1   # 업로드 칸 비우기
-            ss["kp_top_status"] = (
-                f"'{name}' 이미지를 저장하고 선택했습니다. 다음 보고서에도 계속 사용됩니다."
-                if r == "saved" else f"'{name}' 이미지가 이미 같은 내용으로 저장돼 있어 그대로 선택했습니다."
-            )
+            if r == "temp":
+                ss["kp_top_status"] = (
+                    f"'{name}' 이미지는 이미지 저장소에 저장하지 못해 이 앱 안에만 임시로 저장했습니다 "
+                    f"(앱이 다시 시작되면 사라질 수 있어요). {remote_info()[1]}"
+                )
+            elif r == "saved":
+                ss["kp_top_status"] = (
+                    f"'{name}' 이미지를 저장하고 선택했습니다. "
+                    + ("이미지 저장소에 영구 보관됩니다." if _remote_conf() else "다음 보고서에도 계속 사용됩니다.")
+                )
+            else:
+                ss["kp_top_status"] = f"'{name}' 이미지가 이미 같은 내용으로 저장돼 있어 그대로 선택했습니다."
         except Exception as exc:
             ss["kp_top_status"] = f"저장하지 못했습니다: {exc}"
 
@@ -341,11 +601,23 @@ def render_options(st, template_bytes):
                                mime="application/zip", key="kp_top_zip")
     else:
         st.caption("선택한 이미지 파일을 읽을 수 없어 양식의 기본 이미지가 쓰입니다.")
-    st.caption(
-        "※ 앱 안에서 저장한 이미지는 앱이 다시 시작되면 사라질 수 있습니다. 영구 보관하려면 "
-        "'목록 전체 내려받기 (ZIP)'로 받은 파일의 압축을 풀어 top_images 폴더를 GitHub 저장소"
-        "(app.py 와 같은 위치)에 올려 두세요."
-    )
+    repo, err = remote_info()
+    if repo:
+        st.caption(f"✅ 이미지 저장소({repo}) 연결됨 — 여기서 저장한 이미지는 앱을 다시 시작해도 계속 유지됩니다.")
+        if err:
+            st.caption("⚠️ " + err)
+        st.button("목록 새로고침", key="kp_top_refresh", on_click=lambda: _remote_files(force=True))
+    else:
+        st.caption(
+            "※ 앱 안에서 저장한 이미지는 앱이 다시 시작되면 사라질 수 있습니다. 영구 보관하려면 GitHub 저장소의 "
+            "top_images 폴더에 이미지(PNG·JPG·WEBP, 크기 상관없음)를 올려 두거나, 이미지 저장소를 연결해 주세요."
+        )
+        ok, has_tok, has_repo = secret_status()
+        st.caption(
+            "🔎 연결 점검: 앱 설정(Secrets) " + ("읽음" if ok else "읽지 못함(비어 있거나 형식 오류)")
+            + f" · GITHUB_TOKEN {'있음' if has_tok else '없음'}"
+            + f" · GITHUB_IMAGE_REPO {'있음' if has_repo else '없음'}"
+        )
     status = ss.get("kp_top_status")
     if status:
         st.caption(status)
