@@ -1276,6 +1276,97 @@ elif st.session_state.page == "efficiency":
                 """,
                 unsafe_allow_html=True,
             )
+            st.markdown("### 청송군청 1면 헤드라인")
+            st.caption("청송군청 헤드라인 파일의 '기사 목록' 시트를 올려 주세요.")
+
+            cs_file = st.file_uploader(
+                "청송군청 헤드라인 파일 (.xlsx 또는 .xlsm)",
+                type=["xlsx", "xlsm"],
+                key="cheongsong_headline_upload",
+            )
+
+            if cs_file is not None:
+                try:
+                    articles = pd.read_excel(
+                        cs_file,
+                        sheet_name="기사 목록",
+                        header=None,
+                        skiprows=1,
+                        usecols="A:C",
+                        dtype=str,
+                    )
+                    articles.columns = ["기사 제목", "매체명", "지면"]
+                    articles = articles.fillna("")
+
+                    for col in ["기사 제목", "매체명", "지면"]:
+                        articles[col] = articles[col].astype(str).str.strip()
+
+                    media_order = [
+                        "조선일보",
+                        "중앙일보",
+                        "동아일보",
+                        "한겨레",
+                        "경향신문",
+                        "한국일보",
+                        "서울신문",
+                    ]
+
+                    def is_cheongsong_front_page(value):
+                        page = re.sub(r"\s+", "", str(value or ""))
+                        return bool(re.fullmatch(r"(?:A)?0*1면", page))
+
+                    front_page = articles[
+                        articles["기사 제목"].ne("")
+                        & articles["매체명"].isin(media_order)
+                        & articles["지면"].map(is_cheongsong_front_page)
+                    ]
+
+                    if front_page.empty:
+                        st.info(
+                            "1면 기사를 찾지 못했습니다. "
+                            "기사 목록의 A열(제목), B열(매체명), C열(지면)을 확인해 주세요."
+                        )
+                    else:
+                        st.markdown("#### 매체별 헤드라인")
+
+                        for media in media_order:
+                            titles = front_page.loc[
+                                front_page["매체명"].eq(media),
+                                "기사 제목",
+                            ].tolist()
+
+                            if titles:
+                                st.markdown(f"**{media}**")
+                                for title in titles:
+                                    st.write(f"• {title}")
+
+                        headline_text = "\n".join(
+                            f"[{media}]\n"
+                            + "\n".join(
+                                front_page.loc[
+                                    front_page["매체명"].eq(media),
+                                    "기사 제목",
+                                ].tolist()
+                            )
+                            for media in media_order
+                            if front_page["매체명"].eq(media).any()
+                        )
+
+                        st.download_button(
+                            "청송군청 헤드라인 내려받기",
+                            data=headline_text.encode("utf-8-sig"),
+                            file_name="청송군청_헤드라인.txt",
+                            mime="text/plain",
+                            key="cheongsong_headline_download",
+                        )
+
+                except ValueError as exc:
+                    st.error(
+                        "파일에 '기사 목록' 시트가 있는지 확인해 주세요. "
+                        f"상세 내용: {exc}"
+                    )
+                except Exception as exc:
+                    st.error(f"파일을 읽지 못했습니다: {exc}")
 
         # ---------- 4. 고성군청 ----------
         elif current_sub == "goseong":
