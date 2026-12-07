@@ -1,32 +1,22 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+import hashlib
 import re
-from urllib.parse import urljoin, urlsplit
 
-import requests
+import pandas as pd
 import streamlit as st
-from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFont
 
 
 MEDIA_ORDER = ["조선일보", "중앙일보", "동아일보", "한겨레", "경향신문", "한국일보", "서울신문"]
-SOURCES = {
-    "조선일보": ("https://www.chosun.com/", {"chosun.com"}),
-    "중앙일보": ("https://www.joongang.co.kr/", {"joongang.co.kr"}),
-    "동아일보": ("https://www.donga.com/", {"donga.com"}),
-    "한겨레": ("https://www.hani.co.kr/", {"hani.co.kr"}),
-    "경향신문": ("https://www.khan.co.kr/", {"khan.co.kr"}),
-    "한국일보": ("https://www.hankookilbo.com/", {"hankookilbo.com"}),
-    "서울신문": ("https://www.seoul.co.kr/", {"seoul.co.kr"}),
-}
+FRONT_PAGES = {"A01면", "001면", "01면", "1면"}
 KST = timezone(timedelta(hours=9))
 EMU_PER_POINT = 12700
 CANVAS_CX, CANVAS_CY = 5010150, 7089246
-# 상자 위치는 첨부된 엑셀 양식에서 읽은 순서(위에서 아래)입니다.
+# 엑셀 양식의 상자 위치를 위에서 아래 순서로 기록했습니다.
 BOXES_EMU = [
     (1085850, 1077792, 3676650, 361766),
     (1038225, 1839794, 3676650, 361766),
@@ -36,11 +26,9 @@ BOXES_EMU = [
     (1047750, 4954468, 3676650, 361766),
     (1047750, 5602169, 3676650, 672235),
 ]
-SKIP_TITLES = {
-    "주요기사", "전체보기", "최신 기사", "실시간 랭킹 기사",
-    "속보", "정치", "경제", "사회", "국제", "문화", "스포츠",
-    "오피니언", "구독신청", "검색", "메뉴",
-}
+TABLE_KEY = "cheongsong_article_editor"
+RESULT_KEY = "cheongsong_headline_result"
+SIGNATURE_KEY = "cheongsong_article_signature"
 
 
 def _font_path():
@@ -52,67 +40,40 @@ def _font_path():
         Path("C:/Windows/Fonts/malgunbd.ttf"),
         Path("C:/Windows/Fonts/malgun.ttf"),
     ]
-    return next((p for p in candidates if p.is_file()), None)
+    return next((path for path in candidates if path.is_file()), None)
 
 
-def _headline_from_page(paper, html, base_url, allowed_domains):
-    soup = BeautifulSoup(html, "lxml")
-    selectors = (
-        "main h1 a[href], main h2 a[href], main h3 a[href], "
-        "article h1 a[href], article h2 a[href], article h3 a[href], "
-        "h1 a[href], h2 a[href], h3 a[href]"
+def _default_articles():
+    return pd.DataFrame(
+        [
+            {"기사 제목": "", "매체명": paper, "지면번호": "A01면"}
+            for paper in MEDIA_ORDER
+        ],
+        columns=["기사 제목", "매체명", "지면번호"],
     )
-    seen = set()
-    for anchor in soup.select(selectors):
-        title = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True))
-        if not title or title in SKIP_TITLES or len(title) < 10 or len(title) > 100:
-            continue
-        if title in seen:
-            continue
-        href = urljoin(base_url, anchor.get("href", ""))
-        parsed = urlsplit(href)
-        if parsed.scheme != "https" or not any(
-            parsed.hostname == domain or (parsed.hostname or "").endswith("." + domain)
-            for domain in allowed_domains
-        ):
-            continue
-        if parsed.path in {"", "/"}:
-            continue
-        seen.add(title)
-        return {"매체명": paper, "기사 제목": title, "원문": href}
-    raise ValueError("대표 기사 제목을 찾지 못했습니다. 신문사 홈페이지 구성이 바뀌었을 수 있습니다.")
 
 
-def _fetch_one(paper):
-    url, allowed_domains = SOURCES[paper]
-    response = requests.get(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (compatible; CheongsongHeadline/1.0)",
-            "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.5",
-        },
-        timeout=20,
-    )
-    response.raise_for_status()
-    final_url = response.url
-    final_host = urlsplit(final_url).hostname or ""
-    if not any(final_host == domain or final_host.endswith("." + domain) for domain in allowed_domains):
-        raise ValueError("신문사 홈페이지가 아닌 주소로 이동했습니다.")
-    return _headline_from_page(paper, response.text, final_url, allowed_domains)
+def _table_signature(table):
+    normalized = table.fillna("").astype(str)
+    return hashlib.sha256(normalized.to_csv(index=False).encode("utf-8")).hexdigest()
 
 
-def fetch_central_headlines():
-    """신문사 공개 홈페이지에서 대표 기사 제목과 원문 링크를 하나씩 가져옵니다."""
-    rows, errors = {}, {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = {pool.submit(_fetch_one, paper): paper for paper in MEDIA_ORDER}
-        for future in as_completed(futures):
-            paper = futures[future]
-            try:
-                rows[paper] = future.result()
-            except Exception as exc:
-                errors[paper] = str(exc)
-    return [rows[p] for p in MEDIA_ORDER if p in rows], errors
+def _select_front_page_articles(table):
+    rows = table.copy()
+    expected = ["기사 제목", "매체명", "지면번호"]
+    if any(column not in rows.columns for column in expected):
+        raise ValueError("기사 제목, 매체명, 지면번호 열을 확인해 주세요.")
+
+    for column in expected:
+        rows[column] = rows[column].fillna("").astype(str).str.strip()
+
+    rows = rows[
+        rows["기사 제목"].ne("")
+        & rows["매체명"].isin(MEDIA_ORDER)
+        & rows["지면번호"].isin(FRONT_PAGES)
+    ]
+    # 엑셀 매크로처럼 같은 신문이 여러 번 있으면 목록의 마지막 1면 제목을 사용합니다.
+    return rows.drop_duplicates(subset=["매체명"], keep="last")
 
 
 def _wrap(draw, text, font, width):
@@ -135,7 +96,7 @@ def _load_background():
     return Image.open(path).convert("RGB")
 
 
-def render_headline_jpg(rows):
+def render_headline_jpg(articles):
     image = _load_background()
     draw = ImageDraw.Draw(image)
     scale_x = image.width / CANVAS_CX
@@ -143,86 +104,130 @@ def render_headline_jpg(rows):
     font_path = _font_path()
 
     for index, paper in enumerate(MEDIA_ORDER):
-        row = next((item for item in rows if item["매체명"] == paper), None)
-        if not row:
+        row = next((item for item in articles if item["매체명"] == paper), None)
+        if row is None:
             continue
+
         ex, ey, ecx, ecy = BOXES_EMU[index]
         x, y = round(ex * scale_x), round(ey * scale_y)
         width, height = round(ecx * scale_x), round(ecy * scale_y)
         font_size = max(18, round(14 * EMU_PER_POINT * scale_x))
-        font = ImageFont.truetype(str(font_path), font_size) if font_path else ImageFont.load_default()
+        font = (
+            ImageFont.truetype(str(font_path), font_size)
+            if font_path
+            else ImageFont.load_default()
+        )
         margin_x = round(3 * EMU_PER_POINT * scale_x)
         margin_y = round(2 * EMU_PER_POINT * scale_y)
         lines = _wrap(draw, row["기사 제목"], font, max(1, width - 2 * margin_x))
-        line_height = max(1, font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y))
+        line_height = max(
+            1,
+            font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y),
+        )
+
         while len(lines) * line_height > height - 2 * margin_y and font_size > 16:
             font_size -= 1
-            font = ImageFont.truetype(str(font_path), font_size) if font_path else ImageFont.load_default()
+            font = (
+                ImageFont.truetype(str(font_path), font_size)
+                if font_path
+                else ImageFont.load_default()
+            )
             lines = _wrap(draw, row["기사 제목"], font, max(1, width - 2 * margin_x))
-            line_height = max(1, font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y))
+            line_height = max(
+                1,
+                font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y),
+            )
+
         top = y + max(margin_y, (height - len(lines) * line_height) // 2)
         for line in lines:
             line_width = draw.textlength(line, font=font)
-            draw.text((x + (width - line_width) / 2, top), line, fill=(0, 0, 0), font=font)
+            draw.text(
+                (x + (width - line_width) / 2, top),
+                line,
+                fill=(0, 0, 0),
+                font=font,
+            )
             top += line_height
 
-    out = BytesIO()
-    image.save(out, format="JPEG", quality=94, optimize=True, progressive=True)
-    return out.getvalue()
+    output = BytesIO()
+    image.save(output, format="JPEG", quality=94, optimize=True, progressive=True)
+    return output.getvalue()
 
 
 def render_cheongsong_ui():
-    st.markdown("### 중앙지 헤드라인 뉴스")
+    st.markdown("### 청송군청 중앙지 헤드라인")
     st.caption(
-        "신문사 홈페이지의 온라인 대표 기사를 수집합니다. "
-        "인쇄 신문 1면 여부를 확인하는 기능은 아니며, 원문 링크를 함께 표시합니다."
+        "엑셀의 ‘기사 목록’ 시트처럼 제목, 매체명, 지면번호를 입력한 뒤 "
+        "‘헤드라인’을 누르면 양식에 배치합니다."
     )
 
-    left, right = st.columns([1, 5])
-    with left:
-        if st.button("초기화", key="cheongsong_clear"):
-            for key in ("cheongsong_rows", "cheongsong_errors", "cheongsong_jpg"):
-                st.session_state.pop(key, None)
-            st.rerun()
-    with right:
-        collect = st.button(
-            "중앙지 헤드라인 뉴스 수집",
-            type="primary",
-            key="cheongsong_collect",
-        )
+    if st.button("초기화", key="cheongsong_headline_reset"):
+        for key in (TABLE_KEY, RESULT_KEY, SIGNATURE_KEY):
+            st.session_state.pop(key, None)
+        st.rerun()
 
-    if collect:
-        with st.spinner("신문사 홈페이지에서 대표 기사를 가져오는 중입니다."):
-            rows, errors = fetch_central_headlines()
-        st.session_state["cheongsong_rows"] = rows
-        st.session_state["cheongsong_errors"] = errors
-        st.session_state.pop("cheongsong_jpg", None)
+    st.markdown("#### 기사목록 입력")
+    initial_table = _default_articles()
+    edited_table = st.data_editor(
+        initial_table,
+        key=TABLE_KEY,
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "기사 제목": st.column_config.TextColumn(
+                "기사 제목",
+                help="신문별로 헤드라인에 표시할 제목을 입력하세요.",
+            ),
+            "매체명": st.column_config.SelectboxColumn(
+                "매체명",
+                options=MEDIA_ORDER,
+                required=True,
+            ),
+            "지면번호": st.column_config.TextColumn(
+                "지면번호",
+                help="1면으로 처리할 값: A01면, 001면, 01면 또는 1면",
+            ),
+        },
+    )
 
-    rows = st.session_state.get("cheongsong_rows", [])
-    errors = st.session_state.get("cheongsong_errors", {})
-    for paper in MEDIA_ORDER:
-        if paper in errors:
-            st.warning(f"{paper}: 수집하지 못했습니다. ({errors[paper]})")
-    if not rows:
-        return
+    signature = _table_signature(edited_table)
+    previous_signature = st.session_state.get(SIGNATURE_KEY)
+    if previous_signature and previous_signature != signature:
+        st.session_state.pop(RESULT_KEY, None)
+    st.session_state[SIGNATURE_KEY] = signature
 
-    st.markdown("#### 수집된 온라인 대표 기사")
-    for row in rows:
-        st.markdown(f"- **{row['매체명']}**: [{row['기사 제목']}]({row['원문']})")
-
-    if st.button("헤드라인", key="cheongsong_generate"):
+    if st.button("헤드라인", type="primary", key="cheongsong_headline_generate"):
         try:
-            st.session_state["cheongsong_jpg"] = render_headline_jpg(rows)
+            selected = _select_front_page_articles(edited_table)
+            if selected.empty:
+                st.warning(
+                    "1면 기사를 찾지 못했습니다. 제목, 매체명, 지면번호를 확인해 주세요."
+                )
+                st.session_state.pop(RESULT_KEY, None)
+            else:
+                image_bytes = render_headline_jpg(selected.to_dict("records"))
+                st.session_state[RESULT_KEY] = {
+                    "image": image_bytes,
+                    "articles": selected.to_dict("records"),
+                    "signature": signature,
+                }
         except Exception as exc:
-            st.error(f"헤드라인 이미지를 만들지 못했습니다: {exc}")
+            st.error(f"헤드라인을 만들지 못했습니다: {exc}")
+            st.session_state.pop(RESULT_KEY, None)
 
-    jpg = st.session_state.get("cheongsong_jpg")
-    if jpg:
-        st.image(jpg, caption="청송군청 중앙지 헤드라인 JPG", use_container_width=True)
+    result = st.session_state.get(RESULT_KEY)
+    if result and result.get("signature") == signature:
+        st.markdown("#### 헤드라인 미리보기")
+        st.image(
+            result["image"],
+            caption="청송군청 중앙지 헤드라인",
+            use_container_width=True,
+        )
         st.download_button(
             "JPG 저장",
-            data=jpg,
+            data=result["image"],
             file_name=datetime.now(KST).strftime("%Y%m%d") + "_신문1면헤드라인.jpg",
             mime="image/jpeg",
-            key="cheongsong_jpg_download",
+            key="cheongsong_headline_download",
         )
