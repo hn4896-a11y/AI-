@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import hashlib
+import posixpath
 import re
+import zipfile
 
 import pandas as pd
 import streamlit as st
@@ -16,7 +18,6 @@ FRONT_PAGES = {"A01면", "001면", "01면", "1면"}
 KST = timezone(timedelta(hours=9))
 EMU_PER_POINT = 12700
 CANVAS_CX, CANVAS_CY = 5010150, 7089246
-# 엑셀 양식의 상자 위치를 위에서 아래 순서로 기록했습니다.
 BOXES_EMU = [
     (1085850, 1077792, 3676650, 361766),
     (1038225, 1839794, 3676650, 361766),
@@ -26,7 +27,7 @@ BOXES_EMU = [
     (1047750, 4954468, 3676650, 361766),
     (1047750, 5602169, 3676650, 672235),
 ]
-TABLE_KEY = "cheongsong_article_editor"
+UPLOAD_KEY = "cheongsong_article_workbook"
 RESULT_KEY = "cheongsong_headline_result"
 SIGNATURE_KEY = "cheongsong_article_signature"
 
@@ -43,28 +44,49 @@ def _font_path():
     return next((path for path in candidates if path.is_file()), None)
 
 
-def _default_articles():
-    return pd.DataFrame(
-        [
-            {"기사 제목": "", "매체명": paper, "지면번호": "A01면"}
-            for paper in MEDIA_ORDER
-        ],
-        columns=["기사 제목", "매체명", "지면번호"],
-    )
+def _workbook_bytes(upload):
+    raw = upload.getvalue()
+    if upload.name.lower().endswith(".zip"):
+        with zipfile.ZipFile(BytesIO(raw)) as archive:
+            choices = [
+                name for name in archive.namelist()
+                if name.lower().endswith((".xlsm", ".xlsx"))
+                and not name.startswith("__MACOSX/")
+            ]
+            if len(choices) != 1:
+                raise ValueError("압축 파일 안에 XLSM 또는 XLSX 파일이 하나만 있어야 합니다.")
+            return archive.read(choices[0])
+    return raw
 
 
-def _table_signature(table):
-    normalized = table.fillna("").astype(str)
-    return hashlib.sha256(normalized.to_csv(index=False).encode("utf-8")).hexdigest()
+def _read_article_list(upload):
+    workbook = _workbook_bytes(upload)
+    try:
+        rows = pd.read_excel(
+            BytesIO(workbook),
+            sheet_name="기사 목록",
+            header=None,
+            skiprows=1,
+            usecols="A:C",
+            dtype=str,
+            engine="openpyxl",
+        ).fillna("")
+    except ValueError as exc:
+        raise ValueError(
+            "엑셀 파일에 이름이 '기사 목록'인 시트가 있는지 확인해 주세요."
+        ) from exc
+
+    rows.columns = ["기사 제목", "매체명", "지면번호"]
+    for column in rows.columns:
+        rows[column] = rows[column].astype(str).str.strip()
+    return rows
 
 
 def _select_front_page_articles(table):
     rows = table.copy()
-    expected = ["기사 제목", "매체명", "지면번호"]
-    if any(column not in rows.columns for column in expected):
-        raise ValueError("기사 제목, 매체명, 지면번호 열을 확인해 주세요.")
-
-    for column in expected:
+    for column in ("기사 제목", "매체명", "지면번호"):
+        if column not in rows.columns:
+            raise ValueError("기사 목록 시트의 A열~C열을 확인해 주세요.")
         rows[column] = rows[column].fillna("").astype(str).str.strip()
 
     rows = rows[
@@ -72,8 +94,13 @@ def _select_front_page_articles(table):
         & rows["매체명"].isin(MEDIA_ORDER)
         & rows["지면번호"].isin(FRONT_PAGES)
     ]
-    # 엑셀 매크로처럼 같은 신문이 여러 번 있으면 목록의 마지막 1면 제목을 사용합니다.
+    # 엑셀 매크로처럼 같은 신문은 마지막으로 나온 1면 제목을 표시합니다.
     return rows.drop_duplicates(subset=["매체명"], keep="last")
+
+
+def _table_signature(table):
+    normalized = table.fillna("").astype(str)
+    return hashlib.sha256(normalized.to_csv(index=False).encode("utf-8")).hexdigest()
 
 
 def _wrap(draw, text, font, width):
@@ -112,41 +139,22 @@ def render_headline_jpg(articles):
         x, y = round(ex * scale_x), round(ey * scale_y)
         width, height = round(ecx * scale_x), round(ecy * scale_y)
         font_size = max(18, round(14 * EMU_PER_POINT * scale_x))
-        font = (
-            ImageFont.truetype(str(font_path), font_size)
-            if font_path
-            else ImageFont.load_default()
-        )
+        font = ImageFont.truetype(str(font_path), font_size) if font_path else ImageFont.load_default()
         margin_x = round(3 * EMU_PER_POINT * scale_x)
         margin_y = round(2 * EMU_PER_POINT * scale_y)
         lines = _wrap(draw, row["기사 제목"], font, max(1, width - 2 * margin_x))
-        line_height = max(
-            1,
-            font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y),
-        )
+        line_height = max(1, font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y))
 
         while len(lines) * line_height > height - 2 * margin_y and font_size > 16:
             font_size -= 1
-            font = (
-                ImageFont.truetype(str(font_path), font_size)
-                if font_path
-                else ImageFont.load_default()
-            )
+            font = ImageFont.truetype(str(font_path), font_size) if font_path else ImageFont.load_default()
             lines = _wrap(draw, row["기사 제목"], font, max(1, width - 2 * margin_x))
-            line_height = max(
-                1,
-                font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y),
-            )
+            line_height = max(1, font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y))
 
         top = y + max(margin_y, (height - len(lines) * line_height) // 2)
         for line in lines:
             line_width = draw.textlength(line, font=font)
-            draw.text(
-                (x + (width - line_width) / 2, top),
-                line,
-                fill=(0, 0, 0),
-                font=font,
-            )
+            draw.text((x + (width - line_width) / 2, top), line, fill=(0, 0, 0), font=font)
             top += line_height
 
     output = BytesIO()
@@ -157,59 +165,50 @@ def render_headline_jpg(articles):
 def render_cheongsong_ui():
     st.markdown("### 청송군청 중앙지 헤드라인")
     st.caption(
-        "엑셀의 ‘기사 목록’ 시트처럼 제목, 매체명, 지면번호를 입력한 뒤 "
-        "‘헤드라인’을 누르면 양식에 배치합니다."
+        "'기사 목록' 시트가 포함된 XLSX, XLSM 또는 ZIP 파일을 첨부하세요. "
+        "엑셀 VBA는 실행하지 않고 시트의 제목·매체명·지면번호만 읽습니다."
     )
 
     if st.button("초기화", key="cheongsong_headline_reset"):
-        for key in (TABLE_KEY, RESULT_KEY, SIGNATURE_KEY):
+        for key in (UPLOAD_KEY, RESULT_KEY, SIGNATURE_KEY):
             st.session_state.pop(key, None)
         st.rerun()
 
-    st.markdown("#### 기사목록 입력")
-    initial_table = _default_articles()
-    edited_table = st.data_editor(
-        initial_table,
-        key=TABLE_KEY,
-        num_rows="dynamic",
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "기사 제목": st.column_config.TextColumn(
-                "기사 제목",
-                help="신문별로 헤드라인에 표시할 제목을 입력하세요.",
-            ),
-            "매체명": st.column_config.SelectboxColumn(
-                "매체명",
-                options=MEDIA_ORDER,
-                required=True,
-            ),
-            "지면번호": st.column_config.TextColumn(
-                "지면번호",
-                help="1면으로 처리할 값: A01면, 001면, 01면 또는 1면",
-            ),
-        },
+    upload = st.file_uploader(
+        "기사 목록 엑셀 첨부 (.xlsx, .xlsm 또는 .zip)",
+        type=["xlsx", "xlsm", "zip"],
+        key=UPLOAD_KEY,
     )
+    if upload is None:
+        return
 
-    signature = _table_signature(edited_table)
-    previous_signature = st.session_state.get(SIGNATURE_KEY)
-    if previous_signature and previous_signature != signature:
+    try:
+        articles = _read_article_list(upload)
+    except Exception as exc:
+        st.error(f"엑셀 파일을 읽지 못했습니다: {exc}")
+        st.session_state.pop(RESULT_KEY, None)
+        return
+
+    signature = hashlib.sha256(upload.getvalue()).hexdigest()
+    old_signature = st.session_state.get(SIGNATURE_KEY)
+    if old_signature and old_signature != signature:
         st.session_state.pop(RESULT_KEY, None)
     st.session_state[SIGNATURE_KEY] = signature
 
+    st.markdown("#### 첨부된 기사 목록")
+    st.dataframe(articles, use_container_width=True, hide_index=True)
+
     if st.button("헤드라인", type="primary", key="cheongsong_headline_generate"):
         try:
-            selected = _select_front_page_articles(edited_table)
+            selected = _select_front_page_articles(articles)
             if selected.empty:
                 st.warning(
-                    "1면 기사를 찾지 못했습니다. 제목, 매체명, 지면번호를 확인해 주세요."
+                    "1면 기사를 찾지 못했습니다. 지면번호를 A01면, 001면, 01면 또는 1면으로 입력해 주세요."
                 )
                 st.session_state.pop(RESULT_KEY, None)
             else:
-                image_bytes = render_headline_jpg(selected.to_dict("records"))
                 st.session_state[RESULT_KEY] = {
-                    "image": image_bytes,
-                    "articles": selected.to_dict("records"),
+                    "image": render_headline_jpg(selected.to_dict("records")),
                     "signature": signature,
                 }
         except Exception as exc:
