@@ -1,182 +1,228 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-import posixpath
 import re
-import zipfile
-import xml.etree.ElementTree as ET
+from urllib.parse import urljoin, urlsplit
 
-import pandas as pd
+import requests
 import streamlit as st
+from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFont
 
 
 MEDIA_ORDER = ["조선일보", "중앙일보", "동아일보", "한겨레", "경향신문", "한국일보", "서울신문"]
-FRONT_PAGES = {"A01면", "001면", "01면", "1면"}
+SOURCES = {
+    "조선일보": ("https://www.chosun.com/", {"chosun.com"}),
+    "중앙일보": ("https://www.joongang.co.kr/", {"joongang.co.kr"}),
+    "동아일보": ("https://www.donga.com/", {"donga.com"}),
+    "한겨레": ("https://www.hani.co.kr/", {"hani.co.kr"}),
+    "경향신문": ("https://www.khan.co.kr/", {"khan.co.kr"}),
+    "한국일보": ("https://www.hankookilbo.com/", {"hankookilbo.com"}),
+    "서울신문": ("https://www.seoul.co.kr/", {"seoul.co.kr"}),
+}
 KST = timezone(timedelta(hours=9))
 EMU_PER_POINT = 12700
-NS = {
-    "xdr": "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
-    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
-    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-    "pr": "http://schemas.openxmlformats.org/package/2006/relationships",
+CANVAS_CX, CANVAS_CY = 5010150, 7089246
+# 상자 위치는 첨부된 엑셀 양식에서 읽은 순서(위에서 아래)입니다.
+BOXES_EMU = [
+    (1085850, 1077792, 3676650, 361766),
+    (1038225, 1839794, 3676650, 361766),
+    (1047750, 2487494, 3676650, 672235),
+    (1076325, 3401893, 3676650, 361766),
+    (1038225, 4163893, 3676650, 361766),
+    (1047750, 4954468, 3676650, 361766),
+    (1047750, 5602169, 3676650, 672235),
+}
+SKIP_TITLES = {
+    "주요기사", "전체보기", "최신 기사", "실시간 랭킹 기사",
+    "속보", "정치", "경제", "사회", "국제", "문화", "스포츠",
+    "오피니언", "구독신청", "검색", "메뉴",
 }
 
 
-def _workbook_bytes(upload):
-    raw = upload.getvalue()
-    if upload.name.lower().endswith(".zip"):
-        with zipfile.ZipFile(BytesIO(raw)) as archive:
-            choices = [name for name in archive.namelist()
-                       if name.lower().endswith(".xlsm") and not name.startswith("__MACOSX/")]
-            if len(choices) != 1:
-                raise ValueError("압축 파일 안에 XLSM 파일이 하나만 있어야 합니다.")
-            return archive.read(choices[0])
-    return raw
-
-
-def _articles(data):
-    rows = pd.read_excel(BytesIO(data), sheet_name="기사 목록", header=None,
-                         skiprows=1, usecols="A:C", dtype=str, engine="openpyxl").fillna("")
-    rows.columns = ["기사 제목", "매체명", "지면"]
-    for column in rows.columns:
-        rows[column] = rows[column].astype(str).str.strip()
-    rows = rows[(rows["기사 제목"] != "") & rows["매체명"].isin(MEDIA_ORDER)].copy()
-    rows = rows[rows["지면"].isin(FRONT_PAGES)]
-    # Excel 매크로가 아래 행으로 갈수록 같은 신문 상자를 덮어쓰므로 마지막 제목을 사용합니다.
-    return rows.drop_duplicates(subset=["매체명"], keep="last")
-
-
-def _font(size):
+def _font_path():
     candidates = [
         Path(__file__).with_name("KoPubDotumBold.ttf"),
         Path("/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"),
         Path("/usr/share/fonts/truetype/nanum/NanumBarunGothicBold.ttf"),
         Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
         Path("C:/Windows/Fonts/malgunbd.ttf"),
+        Path("C:/Windows/Fonts/malgun.ttf"),
     ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return ImageFont.truetype(str(candidate), size=size)
-    return ImageFont.load_default()
+    return next((p for p in candidates if p.is_file()), None)
 
 
-def _layout(data):
-    with zipfile.ZipFile(BytesIO(data)) as archive:
-        drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
-        rels = ET.fromstring(archive.read("xl/drawings/_rels/drawing1.xml.rels"))
-        rel_map = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels}
-        picture = next((node for node in drawing.findall(".//xdr:pic", NS)
-                        if node.find(".//xdr:cNvPr", NS) is not None
-                        and node.find(".//xdr:cNvPr", NS).attrib.get("name") == "Picture 2"), None)
-        if picture is None:
-            raise ValueError("헤드라인 배경 그림(Picture 2)을 찾지 못했습니다.")
-        blip = picture.find(".//a:blip", NS)
-        target = rel_map.get(blip.attrib.get("{%s}embed" % NS["r"])) if blip is not None else None
-        if not target:
-            raise ValueError("헤드라인 배경 그림 경로를 확인할 수 없습니다.")
-        image_path = posixpath.normpath(posixpath.join("xl/drawings", target))
-        background = Image.open(BytesIO(archive.read(image_path))).convert("RGBA")
-        xfrm = picture.find(".//a:xfrm", NS)
-        canvas = xfrm.find("a:ext", NS)
-        canvas_cx, canvas_cy = int(canvas.attrib["cx"]), int(canvas.attrib["cy"])
-        sx, sy = background.width / canvas_cx, background.height / canvas_cy
-        boxes = {}
-        for shape in drawing.findall(".//xdr:sp", NS):
-            props = shape.find(".//xdr:cNvPr", NS)
-            if props is None:
-                continue
-            name = props.attrib.get("name", "")
-            paper = name[3:] if name.startswith("txt") else ""
-            if paper not in MEDIA_ORDER:
-                continue
-            transform = shape.find(".//a:xfrm", NS)
-            off, ext = transform.find("a:off", NS), transform.find("a:ext", NS)
-            boxes[paper] = tuple(round(v) for v in (
-                int(off.attrib["x"]) * sx, int(off.attrib["y"]) * sy,
-                int(ext.attrib["cx"]) * sx, int(ext.attrib["cy"]) * sy))
-    return background, boxes
+def _headline_from_page(paper, html, base_url, allowed_domains):
+    soup = BeautifulSoup(html, "lxml")
+    selectors = (
+        "main h1 a[href], main h2 a[href], main h3 a[href], "
+        "article h1 a[href], article h2 a[href], article h3 a[href], "
+        "h1 a[href], h2 a[href], h3 a[href]"
+    )
+    seen = set()
+    for anchor in soup.select(selectors):
+        title = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True))
+        if not title or title in SKIP_TITLES or len(title) < 10 or len(title) > 100:
+            continue
+        if title in seen:
+            continue
+        href = urljoin(base_url, anchor.get("href", ""))
+        parsed = urlsplit(href)
+        if parsed.scheme != "https" or not any(
+            parsed.hostname == domain or (parsed.hostname or "").endswith("." + domain)
+            for domain in allowed_domains
+        ):
+            continue
+        if parsed.path in {"", "/"}:
+            continue
+        seen.add(title)
+        return {"매체명": paper, "기사 제목": title, "원문": href}
+    raise ValueError("대표 기사 제목을 찾지 못했습니다. 신문사 홈페이지 구성이 바뀌었을 수 있습니다.")
+
+
+def _fetch_one(paper):
+    url, allowed_domains = SOURCES[paper]
+    response = requests.get(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; CheongsongHeadline/1.0)",
+            "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.5",
+        },
+        timeout=20,
+    )
+    response.raise_for_status()
+    final_url = response.url
+    final_host = urlsplit(final_url).hostname or ""
+    if not any(final_host == domain or final_host.endswith("." + domain) for domain in allowed_domains):
+        raise ValueError("신문사 홈페이지가 아닌 주소로 이동했습니다.")
+    return _headline_from_page(paper, response.text, final_url, allowed_domains)
+
+
+def fetch_central_headlines():
+    """신문사 공개 홈페이지에서 대표 기사 제목과 원문 링크를 하나씩 가져옵니다."""
+    rows, errors = {}, {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(_fetch_one, paper): paper for paper in MEDIA_ORDER}
+        for future in as_completed(futures):
+            paper = futures[future]
+            try:
+                rows[paper] = future.result()
+            except Exception as exc:
+                errors[paper] = str(exc)
+    return [rows[p] for p in MEDIA_ORDER if p in rows], errors
 
 
 def _wrap(draw, text, font, width):
-    lines, line = [], ""
-    for word in re.findall(r"\S+|\s+", text.strip()):
-        candidate = line + word
-        if line and draw.textlength(candidate, font=font) > width:
-            lines.append(line.rstrip())
+    result, line = [], ""
+    for word in re.findall(r"[^\s]+\s*|\s+", text.strip()):
+        if line and draw.textlength(line + word, font=font) > width:
+            result.append(line.rstrip())
             line = word.lstrip()
         else:
-            line = candidate
+            line += word
     if line:
-        lines.append(line.rstrip())
-    return lines or [""]
+        result.append(line.rstrip())
+    return result or [""]
 
 
-def _render(data, articles):
-    image, boxes = _layout(data)
-    scale = image.width / 2480
-    font = _font(max(12, round(14 * 96 / 72 * scale)))
+def _load_background():
+    path = Path(__file__).with_name("cheongsong_template.jpeg")
+    if not path.is_file():
+        raise FileNotFoundError("청송군청 헤드라인 양식 배경 파일이 없습니다.")
+    return Image.open(path).convert("RGB")
+
+
+def render_headline_jpg(rows):
+    image = _load_background()
     draw = ImageDraw.Draw(image)
-    for _, row in articles.iterrows():
-        box = boxes.get(row["매체명"])
-        if not box:
+    scale_x = image.width / CANVAS_CX
+    scale_y = image.height / CANVAS_CY
+    font_path = _font_path()
+
+    for index, paper in enumerate(MEDIA_ORDER):
+        row = next((item for item in rows if item["매체명"] == paper), None)
+        if not row:
             continue
-        x, y, width, height = box
-        margin_x, margin_y = round(3 * 96 / 72 * scale), round(2 * 96 / 72 * scale)
+        ex, ey, ecx, ecy = BOXES_EMU[index]
+        x, y = round(ex * scale_x), round(ey * scale_y)
+        width, height = round(ecx * scale_x), round(ecy * scale_y)
+        font_size = max(18, round(14 * EMU_PER_POINT * scale_x))
+        font = ImageFont.truetype(str(font_path), font_size) if font_path else ImageFont.load_default()
+        margin_x = round(3 * EMU_PER_POINT * scale_x)
+        margin_y = round(2 * EMU_PER_POINT * scale_y)
         lines = _wrap(draw, row["기사 제목"], font, max(1, width - 2 * margin_x))
-        line_height = font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale)
-        while len(lines) * line_height > height - 2 * margin_y and font.size > 10:
-            font = _font(font.size - 1)
+        line_height = max(1, font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y))
+        while len(lines) * line_height > height - 2 * margin_y and font_size > 16:
+            font_size -= 1
+            font = ImageFont.truetype(str(font_path), font_size) if font_path else ImageFont.load_default()
             lines = _wrap(draw, row["기사 제목"], font, max(1, width - 2 * margin_x))
-            line_height = font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale)
-        block_h = len(lines) * line_height
-        top = y + max(margin_y, (height - block_h) // 2)
+            line_height = max(1, font.getbbox("가A")[3] - font.getbbox("가A")[1] + round(3 * scale_y))
+        top = y + max(margin_y, (height - len(lines) * line_height) // 2)
         for line in lines:
-            line_w = draw.textlength(line, font=font)
-            draw.text((x + (width - line_w) / 2, top), line, font=font, fill=(0, 0, 0, 255))
+            line_width = draw.textlength(line, font=font)
+            draw.text((x + (width - line_width) / 2, top), line, fill=(0, 0, 0), font=font)
             top += line_height
-    output = BytesIO()
-    image.convert("RGB").save(output, format="PNG", optimize=True)
-    return output.getvalue()
+
+    out = BytesIO()
+    image.save(out, format="JPEG", quality=94, optimize=True, progressive=True)
+    return out.getvalue()
 
 
 def render_cheongsong_ui():
-    st.markdown("### 청송군청 1면 헤드라인")
-    st.caption("헤드라인 XLSM 또는 제공된 ZIP을 올리면 엑셀 매크로의 신문별 배치와 PNG 저장을 앱에서 처리합니다.")
-    upload = st.file_uploader("청송군청 헤드라인 파일 (.xlsm 또는 .zip)",
-                              type=["xlsm", "zip"], key="cheongsong_headline_upload")
-    if st.button("초기화", key="cheongsong_headline_reset"):
-        st.session_state.pop("cheongsong_result", None)
-        st.session_state.pop("cheongsong_input_id", None)
-        st.rerun()
-    if upload is None:
+    st.markdown("### 중앙지 헤드라인 뉴스")
+    st.caption(
+        "신문사 홈페이지의 온라인 대표 기사를 수집합니다. "
+        "인쇄 신문 1면 여부를 확인하는 기능은 아니며, 원문 링크를 함께 표시합니다."
+    )
+
+    left, right = st.columns([1, 5])
+    with left:
+        if st.button("초기화", key="cheongsong_clear"):
+            for key in ("cheongsong_rows", "cheongsong_errors", "cheongsong_jpg"):
+                st.session_state.pop(key, None)
+            st.rerun()
+    with right:
+        collect = st.button(
+            "중앙지 헤드라인 뉴스 수집",
+            type="primary",
+            key="cheongsong_collect",
+        )
+
+    if collect:
+        with st.spinner("신문사 홈페이지에서 대표 기사를 가져오는 중입니다."):
+            rows, errors = fetch_central_headlines()
+        st.session_state["cheongsong_rows"] = rows
+        st.session_state["cheongsong_errors"] = errors
+        st.session_state.pop("cheongsong_jpg", None)
+
+    rows = st.session_state.get("cheongsong_rows", [])
+    errors = st.session_state.get("cheongsong_errors", {})
+    for paper in MEDIA_ORDER:
+        if paper in errors:
+            st.warning(f"{paper}: 수집하지 못했습니다. ({errors[paper]})")
+    if not rows:
         return
-    digest = (upload.name, len(upload.getvalue()))
-    if st.session_state.get("cheongsong_input_id") != digest:
-        st.session_state.pop("cheongsong_result", None)
-        st.session_state["cheongsong_input_id"] = digest
-    if st.button("헤드라인 자동 생성", type="primary", key="cheongsong_headline_generate"):
+
+    st.markdown("#### 수집된 온라인 대표 기사")
+    for row in rows:
+        st.markdown(f"- **{row['매체명']}**: [{row['기사 제목']}]({row['원문']})")
+
+    if st.button("헤드라인", key="cheongsong_generate"):
         try:
-            workbook = _workbook_bytes(upload)
-            articles = _articles(workbook)
-            if articles.empty:
-                st.session_state.pop("cheongsong_result", None)
-                st.warning("지원하는 신문의 1면 기사를 찾지 못했습니다. 기사 목록의 제목, 매체명, 지면을 확인해 주세요.")
-            else:
-                png = _render(workbook, articles)
-                st.session_state["cheongsong_result"] = {
-                    "png": png, "articles": articles.to_dict("records"),
-                    "name": datetime.now(KST).strftime("%Y%m%d") + "_신문1면헤드라인.png",
-                }
+            st.session_state["cheongsong_jpg"] = render_headline_jpg(rows)
         except Exception as exc:
-            st.error(f"헤드라인을 만들지 못했습니다: {exc}")
-            st.session_state.pop("cheongsong_result", None)
-    result = st.session_state.get("cheongsong_result")
-    if result:
-        st.markdown("#### 매체별 헤드라인")
-        st.dataframe(pd.DataFrame(result["articles"]), use_container_width=True, hide_index=True)
-        st.image(result["png"], caption="엑셀 양식에 배치한 헤드라인 미리보기", use_container_width=True)
-        st.download_button("헤드라인 PNG 저장", data=result["png"], file_name=result["name"],
-                           mime="image/png", key="cheongsong_headline_download")
+            st.error(f"헤드라인 이미지를 만들지 못했습니다: {exc}")
+
+    jpg = st.session_state.get("cheongsong_jpg")
+    if jpg:
+        st.image(jpg, caption="청송군청 중앙지 헤드라인 JPG", use_container_width=True)
+        st.download_button(
+            "JPG 저장",
+            data=jpg,
+            file_name=datetime.now(KST).strftime("%Y%m%d") + "_신문1면헤드라인.jpg",
+            mime="image/jpeg",
+            key="cheongsong_jpg_download",
+        )
