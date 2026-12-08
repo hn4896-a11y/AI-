@@ -86,6 +86,15 @@ def _collect_explicit_region_rows(rows):
     return articles
 
 
+def _group_marker(value):
+    label = re.sub(r"\\s+", "", _clean(value)).strip("□■")
+    if label in {"중앙지", "중앙지그룹", "중앙"}:
+        return "중앙지"
+    if label in {"경남", "경남지", "경남그룹"}:
+        return "경남"
+    return ""
+
+
 def _collect_article_list_rows(rows):
     if rows.empty:
         raise ValueError("'기사 목록' 시트에 입력된 자료가 없습니다.")
@@ -103,15 +112,25 @@ def _collect_article_list_rows(rows):
         raise ValueError("'기사 목록' 시트의 제목과 매체명 머리글을 확인해 주세요.")
 
     articles = []
+    current_region = ""
     for row_index in range(1, len(rows)):
         row = rows.iloc[row_index]
         title = _clean(row.iloc[title_col]) if title_col < len(row) else ""
         press = _clean(row.iloc[press_col]) if press_col < len(row) else ""
+
+        # 병합된 그룹 행은 A열에 지역명만 있고 매체명이 비어 있습니다.
+        group = _group_marker(title) if not press else ""
+        if group:
+            current_region = group
+            continue
         if not title:
             continue
         if not press:
             raise ValueError(f"엑셀 {row_index + 1}행의 매체명이 비어 있습니다.")
-        region = _classify_media(press)
+
+        # 엑셀에 그룹 행이 있으면 해당 그룹을 우선 사용하고,
+        # 그룹 행이 없는 기사목록은 매체명으로 중앙지/경남을 분류합니다.
+        region = current_region or _classify_media(press)
         articles.append((region, press, title))
     return articles
 
@@ -167,8 +186,8 @@ def render_goseong_ui():
     st.markdown("### 고성군청 기사출력 TXT 만들기")
     st.caption(
         "'기사입력' 또는 '기사 목록' 시트를 읽어 '기사출력' 형식의 TXT를 만듭니다. "
-        "'기사 목록' 시트는 매체명으로 중앙지와 경남지를 자동 분류합니다. "
-        "엑셀 VBA 매크로는 실행하지 않습니다."
+        "'기사 목록'에 중앙지·경남 그룹 행이 있으면 그 그룹을 적용하고, "
+        "그룹 행이 없으면 매체명으로 분류합니다. 엑셀 VBA는 실행하지 않습니다."
     )
 
     uploaded_file = st.file_uploader(
