@@ -157,7 +157,7 @@ def build_goseong_txt(uploaded_file):
         rows = workbook.parse(
             sheet_name=sheet_name,
             header=None,
-            usecols="A:C",
+            usecols="A:B",
             dtype=object,
         )
         articles = _collect_article_list_rows(rows)
