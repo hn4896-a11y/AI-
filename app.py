@@ -18,6 +18,7 @@ import kepco_hwp
 import kepco_images
 import kepco_top
 import cheongsong_headline
+import goseong_macro
 
 
 from data_services import (
@@ -1290,6 +1291,7 @@ elif st.session_state.page == "efficiency":
                 """,
                 unsafe_allow_html=True,
             )
+            goseong_macro.render_goseong_ui()
 
 
 # ==================================================
