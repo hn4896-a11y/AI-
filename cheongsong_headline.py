@@ -7,6 +7,8 @@ import hashlib
 import posixpath
 import re
 import zipfile
+import xml.etree.ElementTree as ET
+from copy import deepcopy
 
 import pandas as pd
 import streamlit as st
@@ -30,6 +32,7 @@ BOXES_EMU = [
 UPLOAD_KEY = "cheongsong_article_workbook"
 RESULT_KEY = "cheongsong_headline_result"
 SIGNATURE_KEY = "cheongsong_article_signature"
+WORKBOOK_RESULT_KEY = "cheongsong_headline_workbook_result"
 
 
 def _font_path():
@@ -44,7 +47,153 @@ def _font_path():
     return next((path for path in candidates if path.is_file()), None)
 
 
+def _workbook_file(upload):
+    raw = upload.getvalue()
+    if upload.name.lower().endswith(".zip"):
+        with zipfile.ZipFile(BytesIO(raw)) as archive:
+            choices = [
+                name for name in archive.namelist()
+                if name.lower().endswith((".xlsm", ".xlsx"))
+                and not name.startswith("__MACOSX/")
+            ]
+            if len(choices) != 1:
+                raise ValueError("압축 파일 안에 XLSM 또는 XLSX 파일이 하나만 있어야 합니다.")
+            name = choices[0]
+            return archive.read(name), Path(name).suffix.lower()
+    return raw, Path(upload.name).suffix.lower()
+
+
 def _workbook_bytes(upload):
+    return _workbook_file(upload)[0]
+
+
+def _replace_headline_sheet_text(workbook_bytes, articles):
+    """업로드 통합문서의 헤드라인 시트 텍스트 상자를 바꾸고 VBA 포함 파일로 반환합니다."""
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    document_rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package_rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    drawing_ns = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+    drawing_text_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    ET.register_namespace("", main_ns)
+    ET.register_namespace("r", document_rel_ns)
+    ET.register_namespace("xdr", drawing_ns)
+    ET.register_namespace("a", drawing_text_ns)
+    ET.register_namespace("mc", "http://schemas.openxmlformats.org/markup-compatibility/2006")
+    ET.register_namespace("x14", "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main")
+    ET.register_namespace("x14ac", "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac")
+    ET.register_namespace("a14", "http://schemas.microsoft.com/office/drawing/2010/main")
+
+    def q(namespace, name):
+        return f"{{{namespace}}}{name}"
+
+    output = BytesIO()
+    with zipfile.ZipFile(BytesIO(workbook_bytes), "r") as original:
+        names = set(original.namelist())
+        workbook_path = "xl/workbook.xml"
+        rels_path = "xl/_rels/workbook.xml.rels"
+        workbook_root = ET.fromstring(original.read(workbook_path))
+        rels_root = ET.fromstring(original.read(rels_path))
+        workbook_rels = {
+            item.attrib["Id"]: item.attrib["Target"]
+            for item in rels_root.findall(q(package_rel_ns, "Relationship"))
+        }
+        headline_sheet = next(
+            (sheet for sheet in workbook_root.findall(f".//{q(main_ns, 'sheet')}")
+             if sheet.attrib.get("name") == "헤드라인"),
+            None,
+        )
+        if headline_sheet is None:
+            raise ValueError("엑셀 파일에 '헤드라인' 시트가 없습니다.")
+        sheet_rel_id = headline_sheet.attrib.get(q(document_rel_ns, "id"))
+        sheet_target = workbook_rels.get(sheet_rel_id)
+        if not sheet_target:
+            raise ValueError("'헤드라인' 시트 파일 위치를 확인할 수 없습니다.")
+        sheet_path = posixpath.normpath(
+            sheet_target.lstrip("/") if sheet_target.startswith("/")
+            else posixpath.join(posixpath.dirname(workbook_path), sheet_target)
+        )
+        if sheet_path not in names:
+            raise ValueError("'헤드라인' 시트 파일을 찾을 수 없습니다.")
+
+        sheet_root = ET.fromstring(original.read(sheet_path))
+        drawing_element = sheet_root.find(q(main_ns, "drawing"))
+        if drawing_element is None:
+            raise ValueError("'헤드라인' 시트에 편집 가능한 그림 양식이 없습니다.")
+        sheet_rels_path = posixpath.join(
+            posixpath.dirname(sheet_path),
+            "_rels",
+            posixpath.basename(sheet_path) + ".rels",
+        )
+        if sheet_rels_path not in names:
+            raise ValueError("'헤드라인' 시트의 양식 연결 정보를 찾을 수 없습니다.")
+        sheet_rels_root = ET.fromstring(original.read(sheet_rels_path))
+        drawing_target = next(
+            (item.attrib.get("Target") for item in sheet_rels_root.findall(q(package_rel_ns, "Relationship"))
+             if item.attrib.get("Id") == drawing_element.attrib.get(q(document_rel_ns, "id"))),
+            None,
+        )
+        if not drawing_target:
+            raise ValueError("'헤드라인' 시트의 그림 양식을 찾을 수 없습니다.")
+        drawing_path = posixpath.normpath(
+            drawing_target.lstrip("/") if drawing_target.startswith("/")
+            else posixpath.join(posixpath.dirname(sheet_path), drawing_target)
+        )
+        if drawing_path not in names:
+            raise ValueError("'헤드라인' 시트의 그림 파일을 찾을 수 없습니다.")
+
+        title_by_paper = {row["매체명"]: row["기사 제목"] for row in articles}
+        drawing_root = ET.fromstring(original.read(drawing_path))
+        matched = set()
+        for shape in drawing_root.iter(q(drawing_ns, "sp")):
+            properties = shape.find(f"{q(drawing_ns, 'nvSpPr')}/{q(drawing_ns, 'cNvPr')}")
+            if properties is None:
+                continue
+            shape_name = properties.attrib.get("name", "")
+            if not shape_name.startswith("txt"):
+                continue
+            paper = shape_name[3:]
+            if paper not in MEDIA_ORDER:
+                continue
+            text_body = shape.find(q(drawing_ns, "txBody"))
+            paragraph = text_body.find(q(drawing_text_ns, "p")) if text_body is not None else None
+            if paragraph is None:
+                continue
+
+            paragraph_properties = paragraph.find(q(drawing_text_ns, "pPr"))
+            existing_run = paragraph.find(q(drawing_text_ns, "r"))
+            run_properties = existing_run.find(q(drawing_text_ns, "rPr")) if existing_run is not None else None
+            for child in list(paragraph):
+                if child is not paragraph_properties:
+                    paragraph.remove(child)
+
+            run = ET.Element(q(drawing_text_ns, "r"))
+            if run_properties is not None:
+                run.append(deepcopy(run_properties))
+            text = ET.SubElement(run, q(drawing_text_ns, "t"))
+            text.text = title_by_paper.get(paper, "")
+            if text.text and (text.text.startswith(" ") or text.text.endswith(" ")):
+                text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            paragraph.append(run)
+            matched.add(paper)
+
+        missing = set(MEDIA_ORDER) - matched
+        if missing:
+            raise ValueError(
+                "'헤드라인' 시트에서 신문별 제목 상자를 찾지 못했습니다: "
+                + ", ".join(sorted(missing))
+            )
+
+        replacements = {
+            drawing_path: ET.tostring(drawing_root, encoding="utf-8", xml_declaration=True)
+        }
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as updated:
+            for item in original.infolist():
+                updated.writestr(item, replacements.get(item.filename, original.read(item.filename)))
+
+    return output.getvalue()
+
+
+
     raw = upload.getvalue()
     if upload.name.lower().endswith(".zip"):
         with zipfile.ZipFile(BytesIO(raw)) as archive:
@@ -170,7 +319,7 @@ def render_cheongsong_ui():
     )
 
     if st.button("초기화", key="cheongsong_headline_reset"):
-        for key in (UPLOAD_KEY, RESULT_KEY, SIGNATURE_KEY):
+        for key in (UPLOAD_KEY, RESULT_KEY, SIGNATURE_KEY, WORKBOOK_RESULT_KEY):
             st.session_state.pop(key, None)
         st.rerun()
 
@@ -193,6 +342,7 @@ def render_cheongsong_ui():
     old_signature = st.session_state.get(SIGNATURE_KEY)
     if old_signature and old_signature != signature:
         st.session_state.pop(RESULT_KEY, None)
+        st.session_state.pop(WORKBOOK_RESULT_KEY, None)
     st.session_state[SIGNATURE_KEY] = signature
 
     st.markdown("#### 첨부된 기사 목록")
@@ -209,6 +359,8 @@ def render_cheongsong_ui():
             else:
                 st.session_state[RESULT_KEY] = {
                     "image": render_headline_jpg(selected.to_dict("records")),
+                    "workbook": _replace_headline_sheet_text(_workbook_bytes(upload), selected.to_dict("records")),
+                    "workbook_extension": _workbook_file(upload)[1],
                     "signature": signature,
                 }
         except Exception as exc:
@@ -222,6 +374,18 @@ def render_cheongsong_ui():
             result["image"],
             caption="청송군청 중앙지 헤드라인",
             use_container_width=True,
+        )
+        workbook_name = Path(upload.name).stem + "_헤드라인완성" + result["workbook_extension"]
+        st.download_button(
+            "완성 엑셀 저장",
+            data=result["workbook"],
+            file_name=workbook_name,
+            mime=(
+                "application/vnd.ms-excel.sheet.macroEnabled.12"
+                if result["workbook_extension"] == ".xlsm"
+                else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            ),
+            key="cheongsong_workbook_download",
         )
         st.download_button(
             "JPG 저장",
