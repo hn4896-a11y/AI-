@@ -366,6 +366,7 @@ D_ICON_SVG = """
 # 5. 화면 스타일
 # ==================================================
 page_css = f"""
+<style>
 .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button,
 .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:hover,
 .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus,
@@ -377,7 +378,7 @@ page_css = f"""
     outline-offset: -2px !important;
     box-shadow: none !important;
 }}
-<style>
+
 {font_face_css}
 
 :root {{
