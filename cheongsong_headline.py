@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import base64
 from io import BytesIO
 from pathlib import Path
 import hashlib
@@ -252,9 +253,22 @@ def _wrap(draw, text, font, width):
 
 def _load_background():
     path = Path(__file__).with_name("cheongsong_template.jpeg")
-    if not path.is_file():
-        raise FileNotFoundError("청송군청 헤드라인 양식 배경 파일이 없습니다.")
-    return Image.open(path).convert("RGB")
+    try:
+        return Image.open(path).convert("RGB")
+    except (OSError, ValueError) as image_error:
+        backup_path = path.with_suffix(path.suffix + ".b64")
+        if not backup_path.is_file():
+            raise FileNotFoundError(
+                "청송군청 헤드라인 양식 배경 파일을 읽을 수 없습니다."
+            ) from image_error
+        try:
+            encoded = backup_path.read_text(encoding="ascii")
+            image_bytes = base64.b64decode(encoded, validate=True)
+            return Image.open(BytesIO(image_bytes)).convert("RGB")
+        except Exception as backup_error:
+            raise OSError(
+                "청송군청 헤드라인 양식 이미지가 손상되어 JPG를 만들 수 없습니다."
+            ) from backup_error
 
 
 def render_headline_jpg(articles):
