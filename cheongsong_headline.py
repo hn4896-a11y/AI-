@@ -311,7 +311,7 @@ def render_headline_jpg(articles):
 
 
 def render_cheongsong_ui():
-    # 어두운 앱 배경에서 파일 선택 버튼의 글자가 흰색 배경에 묻히지 않게 표시합니다.
+    # 업로더의 흰색 배경에 놓이는 모든 안내 글자를 검정색으로 표시합니다.
     st.markdown(
         """
         <style>
@@ -321,14 +321,15 @@ def render_cheongsong_ui():
             padding: 0.35rem 0.8rem !important;
             background: #ffffff !important;
             border: 1px solid #9be7ff !important;
-            color: #0d1c59 !important;
+            color: #000000 !important;
             opacity: 1 !important;
         }
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button *,
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button p,
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button span {
-            color: #0d1c59 !important;
-            -webkit-text-fill-color: #0d1c59 !important;
+        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"],
+        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] *,
+        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderFile"],
+        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderFile"] * {
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
             opacity: 1 !important;
             visibility: visible !important;
         }
