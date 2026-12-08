@@ -87,7 +87,7 @@ def _collect_explicit_region_rows(rows):
 
 
 def _group_marker(value):
-    label = re.sub(r"\\s+", "", _clean(value)).strip("□■")
+    label = re.sub(r"\s+", "", _clean(value)).strip("□■")
     if label in {"중앙지", "중앙지그룹", "중앙"}:
         return "중앙지"
     if label in {"경남", "경남지", "경남그룹"}:
