@@ -193,21 +193,6 @@ def _replace_headline_sheet_text(workbook_bytes, articles):
     return output.getvalue()
 
 
-
-    raw = upload.getvalue()
-    if upload.name.lower().endswith(".zip"):
-        with zipfile.ZipFile(BytesIO(raw)) as archive:
-            choices = [
-                name for name in archive.namelist()
-                if name.lower().endswith((".xlsm", ".xlsx"))
-                and not name.startswith("__MACOSX/")
-            ]
-            if len(choices) != 1:
-                raise ValueError("압축 파일 안에 XLSM 또는 XLSX 파일이 하나만 있어야 합니다.")
-            return archive.read(choices[0])
-    return raw
-
-
 def _read_article_list(upload):
     workbook = _workbook_bytes(upload)
     try:
@@ -357,14 +342,24 @@ def render_cheongsong_ui():
                 )
                 st.session_state.pop(RESULT_KEY, None)
             else:
-                st.session_state[RESULT_KEY] = {
-                    "image": render_headline_jpg(selected.to_dict("records")),
-                    "workbook": _replace_headline_sheet_text(_workbook_bytes(upload), selected.to_dict("records")),
-                    "workbook_extension": _workbook_file(upload)[1],
+                records = selected.to_dict("records")
+                result = {
+                    "image": render_headline_jpg(records),
                     "signature": signature,
+                    "workbook": None,
+                    "workbook_extension": None,
+                    "workbook_error": None,
                 }
+                try:
+                    result["workbook"] = _replace_headline_sheet_text(
+                        _workbook_bytes(upload), records
+                    )
+                    result["workbook_extension"] = _workbook_file(upload)[1]
+                except Exception as workbook_exc:
+                    result["workbook_error"] = str(workbook_exc)
+                st.session_state[RESULT_KEY] = result
         except Exception as exc:
-            st.error(f"헤드라인을 만들지 못했습니다: {exc}")
+            st.error(f"헤드라인 JPG를 만들지 못했습니다: {exc}")
             st.session_state.pop(RESULT_KEY, None)
 
     result = st.session_state.get(RESULT_KEY)
@@ -375,18 +370,6 @@ def render_cheongsong_ui():
             caption="청송군청 중앙지 헤드라인",
             use_container_width=True,
         )
-        workbook_name = Path(upload.name).stem + "_헤드라인완성" + result["workbook_extension"]
-        st.download_button(
-            "완성 엑셀 저장",
-            data=result["workbook"],
-            file_name=workbook_name,
-            mime=(
-                "application/vnd.ms-excel.sheet.macroEnabled.12"
-                if result["workbook_extension"] == ".xlsm"
-                else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            ),
-            key="cheongsong_workbook_download",
-        )
         st.download_button(
             "JPG 저장",
             data=result["image"],
@@ -394,3 +377,18 @@ def render_cheongsong_ui():
             mime="image/jpeg",
             key="cheongsong_headline_download",
         )
+        if result.get("workbook"):
+            workbook_name = Path(upload.name).stem + "_헤드라인완성" + result["workbook_extension"]
+            st.download_button(
+                "완성 엑셀 저장",
+                data=result["workbook"],
+                file_name=workbook_name,
+                mime=(
+                    "application/vnd.ms-excel.sheet.macroEnabled.12"
+                    if result["workbook_extension"] == ".xlsm"
+                    else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                ),
+                key="cheongsong_workbook_download",
+            )
+        elif result.get("workbook_error"):
+            st.caption("JPG는 만들었지만, 완성 엑셀 저장은 지원되지 않는 양식입니다.")
