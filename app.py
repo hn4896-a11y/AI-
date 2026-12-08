@@ -366,6 +366,17 @@ D_ICON_SVG = """
 # 5. 화면 스타일
 # ==================================================
 page_css = f"""
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:hover,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus-visible,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:active {{
+    border: 1px solid #000000 !important;
+    border-color: #000000 !important;
+    outline: 1px solid #000000 !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
+}}
 <style>
 {font_face_css}
 
