@@ -699,6 +699,31 @@ footer {{
     background: #fff8dc;
     color: #5a4914;
 }}
+
+/* 파일 업로드 흰색 영역의 글자색 */
+[data-testid="stFileUploaderDropzone"],
+[data-testid="stFileUploaderDropzone"] *,
+[data-testid="stFileUploaderFile"],
+[data-testid="stFileUploaderFile"] * {{
+    color: #000000 !important;
+    -webkit-text-fill-color: #000000 !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+}}
+
+[data-testid="stFileUploaderDropzone"] button {{
+    min-width: 120px !important;
+    min-height: 40px !important;
+    background: #ffffff !important;
+    border: 1px solid #000000 !important;
+}}
+
+[data-testid="stFileUploaderDropzone"] button * {{
+    color: #000000 !important;
+    -webkit-text-fill-color: #000000 !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+}}
 </style>
 """
 
