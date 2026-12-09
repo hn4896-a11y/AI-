@@ -440,6 +440,7 @@ def render_cheongsong_ui():
             file_name=datetime.now(KST).strftime("%Y%m%d") + "_신문1면헤드라인.jpg",
             mime="image/jpeg",
             key="cheongsong_headline_download",
+            type="primary",
         )
         if result.get("workbook"):
             workbook_name = Path(upload.name).stem + "_헤드라인완성" + result["workbook_extension"]
