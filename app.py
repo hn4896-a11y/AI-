@@ -736,6 +736,55 @@ footer {{
     opacity: 1 !important;
     visibility: visible !important;
 }}
+/* 한전 목차의 흰색 보조 버튼과 파일 업로드 글자를 기본 상태부터 검정색으로 표시 */
+.st-key-kepco_form button[data-testid="stBaseButton-secondary"],
+.st-key-kepco_form button[kind="secondary"],
+.st-key-kepco_form button[data-testid="stBaseButton-secondary"] *,
+.st-key-kepco_form button[kind="secondary"] *,
+.st-key-kepco_form [data-testid="stFileUploaderDropzone"],
+.st-key-kepco_form [data-testid="stFileUploaderDropzone"] *,
+.st-key-kepco_form [data-testid="stFileUploaderFile"],
+.st-key-kepco_form [data-testid="stFileUploaderFile"] * {{
+    color: #000000 !important;
+    -webkit-text-fill-color: #000000 !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+}}
+
+.st-key-kepco_form button[data-testid="stBaseButton-secondary"],
+.st-key-kepco_form button[kind="secondary"] {{
+    background: #ffffff !important;
+    border: 1px solid #000000 !important;
+}}
+
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:hover,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus-visible,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:active,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button *,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:hover *,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus *,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus-visible *,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:active * {{
+    color: #000000 !important;
+    -webkit-text-fill-color: #000000 !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+}}
+
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:hover,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:focus-visible,
+.st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button:active {{
+    background: #ffffff !important;
+    border: 1px solid #000000 !important;
+    outline: 1px solid #000000 !important;
+    outline-offset: -2px !important;
+    box-shadow: none !important;
+}}
+
 </style>
 """
 
