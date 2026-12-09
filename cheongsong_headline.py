@@ -315,19 +315,48 @@ def render_cheongsong_ui():
     st.markdown(
         """
         <style>
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] button {
+        /* 청송군청 파일 업로더의 기본/hover/focus 상태를 모두 검정 글자로 표시 */
+        [data-testid="stFileUploaderDropzone"],
+        [data-testid="stFileUploaderDropzone"] *,
+        [data-testid="stFileUploaderFile"],
+        [data-testid="stFileUploaderFile"] * {
+            color: #000000 !important;
+            -webkit-text-fill-color: #000000 !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
+        [data-testid="stFileUploaderDropzone"] button,
+        [data-testid="stFileUploaderDropzone"] button:hover,
+        [data-testid="stFileUploaderDropzone"] button:focus,
+        [data-testid="stFileUploaderDropzone"] button:focus-visible,
+        [data-testid="stFileUploaderDropzone"] button:active,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"],
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:hover,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:focus,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:focus-visible,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:active {
             min-width: 120px !important;
             min-height: 40px !important;
             padding: 0.35rem 0.8rem !important;
             background: #ffffff !important;
-            border: 1px solid #9be7ff !important;
+            border: 1px solid #000000 !important;
+            border-color: #000000 !important;
+            outline: 1px solid #000000 !important;
+            outline-offset: -2px !important;
+            box-shadow: none !important;
             color: #000000 !important;
-            opacity: 1 !important;
+            -webkit-text-fill-color: #000000 !important;
         }
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"],
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderDropzone"] *,
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderFile"],
-        .st-key-cheongsong_article_workbook [data-testid="stFileUploaderFile"] * {
+        [data-testid="stFileUploaderDropzone"] button *,
+        [data-testid="stFileUploaderDropzone"] button:hover *,
+        [data-testid="stFileUploaderDropzone"] button:focus *,
+        [data-testid="stFileUploaderDropzone"] button:focus-visible *,
+        [data-testid="stFileUploaderDropzone"] button:active *,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"] *,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:hover *,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:focus *,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:focus-visible *,
+        [data-testid="stFileUploaderDropzone"] [data-testid="stBaseButton-secondary"]:active * {
             color: #000000 !important;
             -webkit-text-fill-color: #000000 !important;
             opacity: 1 !important;
