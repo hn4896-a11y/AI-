@@ -77,6 +77,96 @@ def today_title():
     return f"'{now:%y}. {now.month}. {now.day}({WEEKDAYS[now.weekday()]})"
 
 
+def _monitoring_cell_text(value):
+    if value is None or pd.isna(value):
+        return ""
+    return str(value).strip()
+
+
+def _monitoring_report_date(filename):
+    match = re.search(r"(?<!\\d)(20\\d{2})[-_.]?(\\d{1,2})[-_.]?(\\d{1,2})(?!\\d)", str(filename))
+    if match:
+        try:
+            return datetime(int(match.group(1)), int(match.group(2)), int(match.group(3))).date()
+        except ValueError:
+            pass
+    return datetime.now(KST).date()
+
+
+def build_monitoring_txt(df_articles, uploaded_filename=""):
+    """기사 목록 엑셀을 조간 언론보도 TXT 양식으로 변환한다."""
+    if df_articles is None or df_articles.empty:
+        raise ValueError("기사 목록 시트에 입력된 자료가 없습니다.")
+
+    header_map = {
+        re.sub(r"\\s+", "", str(column)).lower(): column
+        for column in df_articles.columns
+    }
+
+    def find_column(*aliases):
+        for alias in aliases:
+            normalized = re.sub(r"\\s+", "", alias).lower()
+            if normalized in header_map:
+                return header_map[normalized]
+        return None
+
+    title_col = find_column("기사제목", "제목", "title")
+    press_col = find_column("매체명", "언론사", "신문사", "press")
+    page_col = find_column("지면번호", "지면", "page")
+    naver_url_col = find_column("naver수집url", "네이버수집url", "수집url", "네이버url")
+    article_url_col = find_column("기사url", "기사링크", "url", "링크")
+
+    if title_col is None or press_col is None:
+        raise ValueError("엑셀 첫 행에서 '기사 제목'과 '매체명' 열을 찾지 못했습니다.")
+
+    report_date = _monitoring_report_date(uploaded_filename)
+    date_label = f"{report_date.month:02d}.{report_date.day:02d}({WEEKDAYS[report_date.weekday()]}) 조간 언론보도 요약입니다"
+    has_ministry_header = any(
+        _monitoring_cell_text(value) == "<문체부 관련>"
+        for value in df_articles[title_col].tolist()
+    )
+    lines = [date_label, ""]
+    if not has_ministry_header:
+        lines.extend(["<문체부 관련>", ""])
+
+    article_count = 0
+    missing_url_count = 0
+    for excel_row, (_, row) in enumerate(df_articles.iterrows(), start=2):
+        title = _monitoring_cell_text(row.get(title_col))
+        press = _monitoring_cell_text(row.get(press_col))
+        page = _monitoring_cell_text(row.get(page_col)) if page_col is not None else ""
+        naver_url = _monitoring_cell_text(row.get(naver_url_col)) if naver_url_col is not None else ""
+        article_url = _monitoring_cell_text(row.get(article_url_col)) if article_url_col is not None else ""
+
+        if not title:
+            continue
+        if not press and not page and not naver_url and not article_url and title.startswith(("*", "<")):
+            if lines[-1] != "":
+                lines.append("")
+            lines.extend([title, ""])
+            continue
+        if not press:
+            raise ValueError(f"엑셀 {excel_row}행의 매체명이 비어 있습니다.")
+
+        if lines[-1] != "":
+            lines.append("")
+        page_text = f", {page}" if page else ""
+        lines.append(f"■ {title}({press}{page_text})")
+        url = naver_url or article_url
+        if url:
+            lines.append(url)
+        else:
+            missing_url_count += 1
+        lines.append("")
+        article_count += 1
+
+    while lines and lines[-1] == "":
+        lines.pop()
+    if article_count == 0:
+        raise ValueError("TXT로 변환할 기사 행을 찾지 못했습니다.")
+    return "\\r\\n".join(lines), article_count, missing_url_count, report_date
+
+
 # ==================================================
 # 2. 화면 및 서브탭 이동
 # ==================================================
@@ -1185,6 +1275,31 @@ elif st.session_state.page == "efficiency":
 
                         with st.expander("업로드된 엑셀 데이터 미리보기"):
                             st.dataframe(df_articles.head(10))
+
+                        try:
+                            monitoring_txt, txt_article_count, missing_txt_urls, report_date = build_monitoring_txt(
+                                df_articles,
+                                uploaded_article_file.name,
+                            )
+                            st.success(f"TXT 양식 준비 완료: 기사 {txt_article_count}건")
+                            if missing_txt_urls:
+                                st.info(f"URL이 없는 기사 {missing_txt_urls}건은 제목·매체명·지면만 출력했습니다.")
+                            st.text_area(
+                                "조간 언론보도 TXT 미리보기",
+                                value=monitoring_txt,
+                                height=420,
+                                key="monitoring_summary_txt_preview",
+                            )
+                            st.download_button(
+                                label="📥 조간 언론보도 TXT 다운로드",
+                                data=monitoring_txt.encode("utf-8"),
+                                file_name=f"{report_date:%Y%m%d}_조간언론보도요약.txt",
+                                mime="text/plain",
+                                key="monitoring_summary_txt_download",
+                                type="primary",
+                            )
+                        except ValueError as txt_exc:
+                            st.error(f"TXT 파일을 만들지 못했습니다: {txt_exc}")
 
                         if st.button("🚀 유효 기사 발췌 및 요약 수행", key="run_article_scraping", type="primary"):
                             with st.spinner("언론사 페이지에 접속하여 유효 기사 본문 발췌 중..."):
