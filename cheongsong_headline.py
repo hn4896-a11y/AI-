@@ -372,11 +372,6 @@ def render_cheongsong_ui():
         "엑셀 VBA는 실행하지 않고 시트의 제목·매체명·지면번호만 읽습니다."
     )
 
-    if st.button("초기화", key="cheongsong_headline_reset"):
-        for key in (UPLOAD_KEY, RESULT_KEY, SIGNATURE_KEY, WORKBOOK_RESULT_KEY):
-            st.session_state.pop(key, None)
-        st.rerun()
-
     upload = st.file_uploader(
         "기사 목록 엑셀 첨부 (.xlsx, .xlsm 또는 .zip)",
         type=["xlsx", "xlsm", "zip"],
