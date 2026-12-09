@@ -84,7 +84,7 @@ def _monitoring_cell_text(value):
 
 
 def _monitoring_report_date(filename):
-    match = re.search(r"(?<!\\d)(20\\d{2})[-_.]?(\\d{1,2})[-_.]?(\\d{1,2})(?!\\d)", str(filename))
+    match = re.search(r"(?<!\d)(20\d{2})[-_.]?(\d{1,2})[-_.]?(\d{1,2})(?!\d)", str(filename))
     if match:
         try:
             return datetime(int(match.group(1)), int(match.group(2)), int(match.group(3))).date()
@@ -99,13 +99,13 @@ def build_monitoring_txt(df_articles, uploaded_filename=""):
         raise ValueError("기사 목록 시트에 입력된 자료가 없습니다.")
 
     header_map = {
-        re.sub(r"\\s+", "", str(column)).lower(): column
+        re.sub(r"\s+", "", str(column)).lower(): column
         for column in df_articles.columns
     }
 
     def find_column(*aliases):
         for alias in aliases:
-            normalized = re.sub(r"\\s+", "", alias).lower()
+            normalized = re.sub(r"\s+", "", alias).lower()
             if normalized in header_map:
                 return header_map[normalized]
         return None
@@ -164,7 +164,7 @@ def build_monitoring_txt(df_articles, uploaded_filename=""):
         lines.pop()
     if article_count == 0:
         raise ValueError("TXT로 변환할 기사 행을 찾지 못했습니다.")
-    return "\\r\\n".join(lines), article_count, missing_url_count, report_date
+    return "\r\n".join(lines), article_count, missing_url_count, report_date
 
 
 # ==================================================
