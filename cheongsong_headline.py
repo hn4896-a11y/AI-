@@ -429,10 +429,24 @@ def render_cheongsong_ui():
     result = st.session_state.get(RESULT_KEY)
     if result and result.get("signature") == signature:
         st.markdown("#### 헤드라인 미리보기")
-        st.image(
-            result["image"],
-            caption="청송군청 중앙지 헤드라인",
-            use_container_width=True,
+        preview_b64 = base64.b64encode(result["image"]).decode("ascii")
+        st.markdown(
+            f"""
+            <img
+                src="data:image/jpeg;base64,{preview_b64}"
+                alt="청송군청 중앙지 헤드라인 미리보기"
+                style="
+                    display: block;
+                    margin: 0 auto;
+                    width: auto;
+                    height: auto;
+                    max-width: min(90vw, 500px);
+                    max-height: 65vh;
+                    object-fit: contain;
+                "
+            />
+            """,
+            unsafe_allow_html=True,
         )
         st.download_button(
             "JPG 저장",
