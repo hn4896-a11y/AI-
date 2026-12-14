@@ -1856,26 +1856,29 @@ elif st.session_state.page == "summary":
                         digest = labor_welfare_summary.build_digest(
                             uploaded_labor_pdf.getvalue(), labor_report_date
                         )
-                    st.success(f"요약을 만들었습니다. 기사 {digest['article_count']}건")
-                    if digest.get("notice"):
+                    if digest["article_count"] == 0:
                         st.warning(digest["notice"])
-                    st.markdown(digest["preview_html"], unsafe_allow_html=True)
-                    if digest.get("pdf_error"):
-                        st.warning(digest["pdf_error"])
-                    st.download_button(
-                        "📥 요약 엑셀 다운로드",
-                        data=digest["xlsx"],
-                        file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key="download_labor_summary_xlsx",
-                    )
-                    if digest.get("pdf"):
+                    else:
+                        st.success(f"요약을 만들었습니다. 기사 {digest['article_count']}건")
+                        if digest.get("notice"):
+                            st.caption(digest["notice"])
+                        st.markdown(digest["preview_html"], unsafe_allow_html=True)
+                        if digest.get("pdf_error"):
+                            st.warning(digest["pdf_error"])
                         st.download_button(
-                            "📥 요약 PDF 다운로드",
-                            data=digest["pdf"],
-                            file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.pdf",
-                            mime="application/pdf",
-                            key="download_labor_summary_pdf",
+                            "📥 요약 엑셀 다운로드",
+                            data=digest["xlsx"],
+                            file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="download_labor_summary_xlsx",
                         )
+                        if digest.get("pdf"):
+                            st.download_button(
+                                "📥 요약 PDF 다운로드",
+                                data=digest["pdf"],
+                                file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.pdf",
+                                mime="application/pdf",
+                                key="download_labor_summary_pdf",
+                            )
                 except Exception as exc:
                     st.error(f"PDF를 요약하는 중 오류가 발생했습니다: {exc}")
