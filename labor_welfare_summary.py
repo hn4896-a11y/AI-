@@ -23,15 +23,25 @@ CATEGORIES = [
     "공단 주요 소식", "산재보험", "근로자복지", "의료사업",
     "노동·경제 동향", "정부부처 및 공공기관", "조직문화",
 ]
-CATEGORY_TERMS = {
-    "공단 주요 소식": ("근로복지공단", "공단", "esg", "기후", "자원순환"),
-    "산재보험": ("산재", "산업재해", "안전", "사고", "재해", "산업안전"),
-    "근로자복지": ("퇴직연금", "기금", "복지", "임금", "생활안정", "저소득"),
-    "의료사업": ("병원", "의료", "진료", "공공병원", "건강보험"),
-    "노동·경제 동향": ("노동", "근로자", "고용", "임금", "노조", "반도체", "경제"),
-    "정부부처 및 공공기관": ("정부", "부처", "고용노동부", "공공기관", "정책", "국회"),
-    "조직문화": ("육아", "청년", "직장", "조직문화", "인재", "일·가정"),
-}
+# 첨부 스크랩 목차의 인쇄 쪽 범위를 기준으로 분야를 지정한다.
+TOC_PRINT_PAGE_RANGES = [
+    (1, 2, "공단 주요 소식"),
+    (3, 14, "산재보험"),
+    (15, 19, "근로자복지"),
+    (20, 27, "의료사업"),
+    (28, 38, "노동·경제 동향"),
+    (39, 48, "정부부처 및 공공기관"),
+    (49, 51, "조직문화"),
+]
+
+
+def _category_for_pdf_page(pdf_page_number):
+    # 제공된 스크랩 PDF는 표지 1쪽과 목차 2쪽 뒤에 본문이 시작된다.
+    printed_page = pdf_page_number - 3
+    for first_page, last_page, category in TOC_PRINT_PAGE_RANGES:
+        if first_page <= printed_page <= last_page:
+            return category
+    return None
 SKIP_LINES = (
     "worker's compensation", "뉴스스크랩", "목차", "http", "www.", "page ",
 )
@@ -55,8 +65,10 @@ def _extract_articles(pdf_bytes):
     seen = set()
     # 표지와 목차를 제외한 본문 페이지에서 기사 제목과 앞부분을 추출한다.
     for page_no, page in enumerate(reader.pages, start=1):
-        if page_no <= 2:  # 표지와 목차
+        category = _category_for_pdf_page(page_no)
+        if category is None:  # 표지, 목차, 목차 밖의 부록 제외
             continue
+        printed_page = page_no - 3
         raw = page.extract_text() or ""
         lines = [_clean(line) for line in raw.splitlines()]
         lines = [line for line in lines if not _is_noise(line)]
@@ -87,7 +99,8 @@ def _extract_articles(pdf_bytes):
         articles.append({
             "title": title,
             "summary": summary,
-            "page": page_no,
+            "page": printed_page,
+            "category": category,
         })
     if not articles:
         raise ValueError(
@@ -97,12 +110,9 @@ def _extract_articles(pdf_bytes):
 
 
 def _classify(article):
-    text = (article["title"] + " " + article["summary"]).lower()
-    scores = {
-        category: sum(term.lower() in text for term in terms)
-        for category, terms in CATEGORY_TERMS.items()
-    }
-    return max(CATEGORIES, key=lambda category: scores[category])
+    # 키워드 추측 대신 스크랩 목차의 실제 기사 쪽 번호로 분야를 고정한다.
+    category = article.get("category")
+    return category if category in CATEGORIES else "공단 주요 소식"
 
 
 def _make_xlsx(articles, report_date):
