@@ -19,6 +19,7 @@ import kepco_images
 import kepco_top
 import cheongsong_headline
 import goseong_macro
+import labor_welfare_summary
 
 
 from data_services import (
@@ -1509,7 +1510,7 @@ elif st.session_state.page == "summary":
             st.markdown('</div>', unsafe_allow_html=True)
 
         with st.container(key="sum_subtabs"):
-            sc1, sc2 = st.columns(2)
+            sc1, sc2, sc3 = st.columns(3)
 
             with sc1:
                 st.button(
@@ -1523,6 +1524,14 @@ elif st.session_state.page == "summary":
                     "2. 문체부 조간 요약",
                     key="sum_sub2",
                     on_click=lambda: set_sum_subtab("mcst"),
+                    use_container_width=True,
+                )
+
+            with sc3:
+                st.button(
+                    "3. 근로복지공단 요약",
+                    key="sum_sub3",
+                    on_click=lambda: set_sum_subtab("labor"),
                     use_container_width=True,
                 )
 
@@ -1815,3 +1824,51 @@ elif st.session_state.page == "summary":
                     )
                 except Exception as exc:
                     st.error(f"데이터를 처리하는 도중 오류가 발생했습니다: {exc}")
+
+        elif current_sum_sub == "labor":
+            st.markdown(
+                """
+                <div class="sub-page-container">
+                    <h2>🏥 3. 근로복지공단 요약</h2>
+                    <p>근로복지공단 뉴스 스크랩 PDF를 올리면 분야별 핵심 요약을 만들고 엑셀·PDF로 내려받습니다.</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            labor_report_date = st.date_input(
+                "보고일",
+                value=datetime.now(KST).date(),
+                key="labor_report_date",
+            )
+            uploaded_labor_pdf = st.file_uploader(
+                "근로복지공단 스크랩 PDF",
+                type=["pdf"],
+                key="labor_pdf_uploader",
+            )
+
+            if uploaded_labor_pdf is not None:
+                try:
+                    with st.spinner("스크랩 PDF에서 기사와 요약 내용을 정리하는 중..."):
+                        digest = labor_welfare_summary.build_digest(
+                            uploaded_labor_pdf.getvalue(), labor_report_date
+                        )
+                    st.success(f"요약을 만들었습니다. 기사 {digest['article_count']}건")
+                    if digest.get("notice"):
+                        st.warning(digest["notice"])
+                    st.markdown(digest["preview_html"], unsafe_allow_html=True)
+                    st.download_button(
+                        "📥 요약 엑셀 다운로드",
+                        data=digest["xlsx"],
+                        file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="download_labor_summary_xlsx",
+                    )
+                    st.download_button(
+                        "📥 요약 PDF 다운로드",
+                        data=digest["pdf"],
+                        file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.pdf",
+                        mime="application/pdf",
+                        key="download_labor_summary_pdf",
+                    )
+                except Exception as exc:
+                    st.error(f"PDF를 요약하는 중 오류가 발생했습니다: {exc}")
