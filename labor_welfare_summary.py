@@ -57,57 +57,89 @@ def _is_noise(line):
     return not line or len(line) < 6 or any(term in low for term in SKIP_LINES)
 
 
+def _parse_article_page(raw, page_no, seen):
+    category = _category_for_pdf_page(page_no)
+    if category is None:
+        return None
+    lines = [_clean(line) for line in (raw or "").splitlines()]
+    lines = [line for line in lines if not _is_noise(line)]
+    if len(lines) < 2:
+        return None
+    title_idx = next(
+        (i for i, line in enumerate(lines[:12])
+         if 12 <= len(line) <= 180 and not line.endswith(("…", "..."))),
+        None,
+    )
+    if title_idx is None:
+        return None
+    title = lines[title_idx].strip("·•▪■ ")
+    if len(title) < 8 or title in seen:
+        return None
+    body = " ".join(lines[title_idx + 1:])
+    body = re.sub(r"\s+", " ", body).strip()
+    if len(body) < 35:
+        return None
+    sentences = re.split(r"(?<=[.!?。])\s+", body)
+    summary = " ".join(s for s in sentences if len(s) > 12)[:360].strip()
+    if len(summary) < 30:
+        summary = body[:300].rsplit(" ", 1)[0]
+    if len(summary) > 300:
+        summary = summary[:297].rsplit(" ", 1)[0] + "…"
+    seen.add(title)
+    return {
+        "title": title,
+        "summary": summary,
+        "page": page_no - 3,
+        "category": category,
+    }
+
+
 def _extract_articles(pdf_bytes):
     reader = PdfReader(BytesIO(pdf_bytes))
     if reader.is_encrypted:
         raise ValueError("암호가 설정된 PDF는 처리할 수 없습니다.")
+
     articles = []
     seen = set()
-    # 표지와 목차를 제외한 본문 페이지에서 기사 제목과 앞부분을 추출한다.
+    # 먼저 PDF 안의 텍스트를 읽고, 이미지 PDF이면 OCR을 시도한다.
     for page_no, page in enumerate(reader.pages, start=1):
-        category = _category_for_pdf_page(page_no)
-        if category is None:  # 표지, 목차, 목차 밖의 부록 제외
+        if _category_for_pdf_page(page_no) is None:
             continue
-        printed_page = page_no - 3
-        raw = page.extract_text() or ""
-        lines = [_clean(line) for line in raw.splitlines()]
-        lines = [line for line in lines if not _is_noise(line)]
-        if len(lines) < 2:
-            continue
-        title_idx = next(
-            (i for i, line in enumerate(lines[:12])
-             if 12 <= len(line) <= 180 and not line.endswith(("…", "..."))),
-            None,
-        )
-        if title_idx is None:
-            continue
-        title = lines[title_idx].strip("·•▪■ ")
-        if len(title) < 8 or title in seen:
-            continue
-        # 기사 제목 다음의 본문에서 문장 단위로 요약 근거를 추출한다.
-        body = " ".join(lines[title_idx + 1:])
-        body = re.sub(r"(\s+)", " ", body).strip()
-        if len(body) < 35:
-            continue
-        sentences = re.split(r"(?<=[.!?。])\s+", body)
-        summary = " ".join(s for s in sentences if len(s) > 12)[:360].strip()
-        if len(summary) < 30:
-            summary = body[:300].rsplit(" ", 1)[0]
-        if len(summary) > 300:
-            summary = summary[:297].rsplit(" ", 1)[0] + "…"
-        seen.add(title)
-        articles.append({
-            "title": title,
-            "summary": summary,
-            "page": printed_page,
-            "category": category,
-        })
-    if not articles:
-        raise ValueError(
-            "PDF에서 검색 가능한 기사 본문을 찾지 못했습니다. 이미지로만 된 스캔 PDF라면 OCR 처리된 PDF로 저장해 다시 올려 주세요."
-        )
-    return articles
+        article = _parse_article_page(page.extract_text() or "", page_no, seen)
+        if article:
+            articles.append(article)
 
+    if articles:
+        return articles
+
+    # 스캔본은 한 페이지씩 변환해 OCR하여 메모리 사용량을 제한한다.
+    try:
+        import pypdfium2 as pdfium
+        import pytesseract
+    except ImportError:
+        return []
+
+    try:
+        pdf_document = pdfium.PdfDocument(pdf_bytes)
+        for page_index in range(len(pdf_document)):
+            page_no = page_index + 1
+            if _category_for_pdf_page(page_no) is None:
+                continue
+            try:
+                bitmap = pdf_document[page_index].render(scale=2.0)
+                image = bitmap.to_pil()
+                raw = pytesseract.image_to_string(
+                    image, lang="kor+eng", config="--psm 6"
+                )
+                article = _parse_article_page(raw, page_no, seen)
+                if article:
+                    articles.append(article)
+            except Exception:
+                continue
+        pdf_document.close()
+    except Exception:
+        return []
+    return articles
 
 def _classify(article):
     # 키워드 추측 대신 스크랩 목차의 실제 기사 쪽 번호로 분야를 고정한다.
@@ -139,6 +171,9 @@ def _make_xlsx(articles, report_date):
     current_row = 4
 
     for section_no, category in enumerate(CATEGORIES, start=1):
+        section_articles = [a for a in articles if a.get("category") == category]
+        if not section_articles:
+            continue
         ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=4)
         heading = ws.cell(current_row, 1, f"{section_no}. {category}")
         heading.font = Font(name="맑은 고딕", size=11, bold=True, color="075EAA")
@@ -147,7 +182,6 @@ def _make_xlsx(articles, report_date):
         ws.row_dimensions[current_row].height = 22
         current_row += 1
 
-        section_articles = [a for a in articles if a.get("category") == category]
         for article in section_articles:
             ws.cell(current_row, 1, f"• {article['title']}")
             ws.cell(current_row, 1).font = Font(name="맑은 고딕", size=10, bold=True, color="17243A")
@@ -272,6 +306,7 @@ def _make_pdf(articles, report_date):
     visible_groups = [
         (number, category, grouped[category][:display_limits.get(category, 3)])
         for number, category in enumerate(CATEGORIES, start=1)
+        if grouped[category]
     ]
 
     def build_rows(scale):
@@ -338,9 +373,20 @@ def build_digest(pdf_bytes, report_date):
     articles = _extract_articles(pdf_bytes)
     for article in articles:
         article["category"] = _classify(article)
+    if not articles:
+        return {
+            "article_count": 0,
+            "notice": "읽을 수 있는 기사 본문을 찾지 못했습니다. 스캔 PDF는 OCR 처리된 PDF인지 확인해 주세요.",
+            "preview_html": "",
+            "xlsx": None,
+            "pdf": None,
+            "pdf_error": "",
+        }
     grouped = {category: [a for a in articles if a["category"] == category] for category in CATEGORIES}
     preview_parts = []
     for index, category in enumerate(CATEGORIES, start=1):
+        if not grouped[category]:
+            continue
         preview_parts.append(f"<h4>{index}. {category}</h4><ul>")
         for article in grouped[category]:
             safe_title = (article["title"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
@@ -359,7 +405,7 @@ def build_digest(pdf_bytes, report_date):
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
         "article_count": len(articles),
-        "notice": "스크랩 PDF 목차의 인쇄 쪽 구간에 따라 7개 분야로 분류했습니다. 기사 내용은 본문 앞부분을 기준으로 정리했으니 다운로드 전에 확인해 주세요.",
+        "notice": "기사는 스크랩 PDF 목차의 쪽 구간에 따라 분야별로 분류했습니다. 기사가 없는 분야의 목차는 결과에서 제외했습니다.",
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
