@@ -262,7 +262,7 @@ def _make_pdf(articles, report_date):
 
     y = body_top
     previous_section = None
-    for number, category, paragraph, height in rows:
+    for row_index, (number, category, paragraph, height) in enumerate(rows):
         if category != previous_section:
             y -= 2.2 * scale
             pdf.setFillColor(accent)
@@ -277,8 +277,7 @@ def _make_pdf(articles, report_date):
         y -= height + 1.4 * scale
 
         is_last_in_section = (
-            (number, category, paragraph, height) == rows[-1]
-            or rows[rows.index((number, category, paragraph, height)) + 1][1] != category
+            row_index == len(rows) - 1 or rows[row_index + 1][1] != category
         )
         if is_last_in_section:
             y -= 2.2 * scale
@@ -286,7 +285,6 @@ def _make_pdf(articles, report_date):
             pdf.setLineWidth(0.42 * scale)
             pdf.line(left, y, right, y)
             y -= 2.6 * scale
-
     pdf.setStrokeColor(rule)
     pdf.setLineWidth(0.5)
     pdf.line(left, footer_y + 8, right, footer_y + 8)
