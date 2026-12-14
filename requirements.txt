@@ -7,3 +7,5 @@ pillow
 lxml
 pypdf
 reportlab
+pypdfium2
+pytesseract
