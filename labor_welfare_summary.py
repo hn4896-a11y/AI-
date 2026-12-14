@@ -235,10 +235,9 @@ def _make_pdf(articles, report_date):
     visible_groups = [
         (number, category, grouped[category][:display_limits.get(category, 3)])
         for number, category in enumerate(CATEGORIES, start=1)
-        if grouped[category][:display_limits.get(category, 3)]
     ]
 
-    def build_paragraphs(scale):
+    def build_rows(scale):
         style = ParagraphStyle(
             f"LaborExactBody{scale}", fontName=regular_font,
             fontSize=7.6 * scale, leading=9.15 * scale,
@@ -248,32 +247,30 @@ def _make_pdf(articles, report_date):
         rows = []
         measured_height = 0
         for number, category, items in visible_groups:
+            rows.append(("heading", number, category, None, 0))
             measured_height += 14.2 * scale
             for article in items:
                 title = html.escape(article["title"].strip())
                 summary_text = article["summary"].strip()
                 if len(summary_text) > 260:
                     summary_text = summary_text[:257].rsplit(" ", 1)[0] + "…"
-                paragraph = Paragraph(
-                    f"• <b>{title}:</b> {html.escape(summary_text)}",
-                    style,
-                )
+                paragraph = Paragraph(f"• <b>{title}:</b> {html.escape(summary_text)}", style)
                 _, height = paragraph.wrap(body_width - 5, page_height)
                 measured_height += height + 1.4 * scale
-                rows.append((number, category, paragraph, height))
+                rows.append(("article", number, category, paragraph, height))
+            rows.append(("divider", number, category, None, 0))
             measured_height += 4.8 * scale
-        return rows, measured_height, scale
+        return rows, measured_height
 
-    rows, measured_height, scale = build_paragraphs(1.0)
+    rows, measured_height = build_rows(1.0)
     available_height = body_top - body_bottom
-    if measured_height > available_height:
-        scale = max(0.65, available_height / measured_height)
-        rows, measured_height, scale = build_paragraphs(scale)
+    scale = min(1.0, max(0.65, available_height / max(1, measured_height)))
+    if scale < 1.0:
+        rows, measured_height = build_rows(scale)
 
     y = body_top
-    previous_section = None
-    for row_index, (number, category, paragraph, height) in enumerate(rows):
-        if category != previous_section:
+    for kind, number, category, paragraph, height in rows:
+        if kind == "heading":
             y -= 2.2 * scale
             pdf.setFillColor(accent)
             pdf.rect(left, y - 8.6 * scale, 2.5 * scale, 11.5 * scale, fill=1, stroke=0)
@@ -281,17 +278,16 @@ def _make_pdf(articles, report_date):
             pdf.setFont(bold_font, 9.2 * scale)
             pdf.drawString(left + 7 * scale, y - 6.8 * scale, f"{number}. {category}")
             y -= 12 * scale
-            previous_section = category
-
-        paragraph.drawOn(pdf, left + 2 * scale, y - height)
-        y -= height + 1.4 * scale
-
-        is_last_in_section = (
-            row_index == len(rows) - 1 or rows[row_index + 1][1] != category
-        )
-        if is_last_in_section:
+        elif kind == "article":
+            paragraph.drawOn(pdf, left + 2 * scale, y - height)
+            y -= height + 1.4 * scale
+        else:
             y -= 2.2 * scale
             pdf.setStrokeColor(rule)
+            pdf.setLineWidth(0.42 * scale)
+            pdf.line(left, y, right, y)
+            y -= 2.6 * scale
+    pdf.setStrokeColor(rule)
             pdf.setLineWidth(0.42 * scale)
             pdf.line(left, y, right, y)
             y -= 2.6 * scale
@@ -312,8 +308,7 @@ def build_digest(pdf_bytes, report_date):
     grouped = {category: [a for a in articles if a["category"] == category] for category in CATEGORIES}
     preview_parts = []
     for index, category in enumerate(CATEGORIES, start=1):
-        if grouped[category]:
-            preview_parts.append(f"<h4>{index}. {category}</h4><ul>")
+        preview_parts.append(f"<h4>{index}. {category}</h4><ul>")
             for article in grouped[category]:
                 safe_title = (article["title"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
                 safe_summary = (article["summary"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
