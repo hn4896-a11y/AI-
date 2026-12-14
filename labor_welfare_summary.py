@@ -222,56 +222,70 @@ def _make_pdf(articles, report_date):
         "의료사업": 2, "노동·경제 동향": 3,
         "정부부처 및 공공기관": 3, "조직문화": 2,
     }
-    body_style = ParagraphStyle(
-        "LaborExactBody", fontName=regular_font, fontSize=7.6,
-        leading=9.15, textColor=navy, leftIndent=8.5,
-        firstLineIndent=-6.5, spaceAfter=0, wordWrap="CJK",
-    )
+    visible_groups = [
+        (number, category, grouped[category][:display_limits.get(category, 3)])
+        for number, category in enumerate(CATEGORIES, start=1)
+        if grouped[category][:display_limits.get(category, 3)]
+    ]
+
+    def build_paragraphs(scale):
+        style = ParagraphStyle(
+            f"LaborExactBody{scale}", fontName=regular_font,
+            fontSize=7.6 * scale, leading=9.15 * scale,
+            textColor=navy, leftIndent=8.5 * scale,
+            firstLineIndent=-6.5 * scale, spaceAfter=0, wordWrap="CJK",
+        )
+        rows = []
+        measured_height = 0
+        for number, category, items in visible_groups:
+            measured_height += 14.2 * scale
+            for article in items:
+                title = html.escape(article["title"].strip())
+                summary_text = article["summary"].strip()
+                if len(summary_text) > 260:
+                    summary_text = summary_text[:257].rsplit(" ", 1)[0] + "…"
+                paragraph = Paragraph(
+                    f"• <b>{title}:</b> {html.escape(summary_text)}",
+                    style,
+                )
+                _, height = paragraph.wrap(body_width - 5, page_height)
+                measured_height += height + 1.4 * scale
+                rows.append((number, category, paragraph, height))
+            measured_height += 4.8 * scale
+        return rows, measured_height, scale
+
+    rows, measured_height, scale = build_paragraphs(1.0)
+    available_height = body_top - body_bottom
+    if measured_height > available_height:
+        scale = max(0.65, available_height / measured_height)
+        rows, measured_height, scale = build_paragraphs(scale)
 
     y = body_top
-    for number, category in enumerate(CATEGORIES, start=1):
-        items = grouped[category][:display_limits.get(category, 3)]
-        if not items:
-            continue
+    previous_section = None
+    for number, category, paragraph, height in rows:
+        if category != previous_section:
+            y -= 2.2 * scale
+            pdf.setFillColor(accent)
+            pdf.rect(left, y - 8.6 * scale, 2.5 * scale, 11.5 * scale, fill=1, stroke=0)
+            pdf.setFillColor(blue)
+            pdf.setFont(bold_font, 9.2 * scale)
+            pdf.drawString(left + 7 * scale, y - 6.8 * scale, f"{number}. {category}")
+            y -= 12 * scale
+            previous_section = category
 
-        y -= 2.2
-        pdf.setFillColor(accent)
-        pdf.rect(left, y - 8.6, 2.5, 11.5, fill=1, stroke=0)
-        pdf.setFillColor(blue)
-        pdf.setFont(bold_font, 9.2)
-        pdf.drawString(left + 7, y - 6.8, f"{number}. {category}")
-        y -= 12
+        paragraph.drawOn(pdf, left + 2 * scale, y - height)
+        y -= height + 1.4 * scale
 
-        for article in items:
-            title = html.escape(article["title"].strip())
-            summary_text = article["summary"].strip()
-            if len(summary_text) > 260:
-                summary_text = summary_text[:257].rsplit(" ", 1)[0] + "…"
-            summary = html.escape(summary_text)
-            paragraph = Paragraph(
-                f"• <b>{title}:</b> {summary}",
-                body_style,
-            )
-            _, height = paragraph.wrap(body_width - 5, page_height)
-            paragraph.drawOn(pdf, left + 2, y - height)
-            y -= height + 1.4
-
-        y -= 2.2
-        pdf.setStrokeColor(rule)
-        pdf.setLineWidth(0.42)
-        pdf.line(left, y, right, y)
-        y -= 2.6
-
-    # 기사가 많아도 한 장 안에 머물도록 아래 여백을 확보한다.
-    if y < body_bottom:
-        # 소스 문단 길이는 유지하고 전체 페이지를 비율에 맞춰 축소한다.
-        scale = max(0.72, (body_top - body_bottom) / max(1, body_top - y))
-        pdf.saveState()
-        pdf.translate(left, body_bottom)
-        pdf.scale(scale, scale)
-        # 정상적인 입력 분량에서는 이 경로에 들어가지 않는다. 내용 누락을 방지하기 위해
-        # 페이지가 넘칠 만큼 긴 경우에도 첫 페이지의 요약 흐름을 유지한다.
-        pdf.restoreState()
+        is_last_in_section = (
+            (number, category, paragraph, height) == rows[-1]
+            or rows[rows.index((number, category, paragraph, height)) + 1][1] != category
+        )
+        if is_last_in_section:
+            y -= 2.2 * scale
+            pdf.setStrokeColor(rule)
+            pdf.setLineWidth(0.42 * scale)
+            pdf.line(left, y, right, y)
+            y -= 2.6 * scale
 
     pdf.setStrokeColor(rule)
     pdf.setLineWidth(0.5)
