@@ -119,32 +119,69 @@ def _make_xlsx(articles, report_date):
     wb = Workbook()
     ws = wb.active
     ws.title = "근로복지공단 요약"
+    ws.sheet_view.showGridLines = False
     ws.merge_cells("A1:D1")
-    ws["A1"] = f"근로복지공단 조간 뉴스 스크랩 핵심 요약 ({report_date:%Y. %m. %d.})"
-    ws["A1"].font = Font(name="맑은 고딕", size=16, bold=True, color="14233B")
+    ws["A1"] = "조간 뉴스 스크랩 핵심 요약"
+    ws["A1"].font = Font(name="맑은 고딕", size=16, bold=True, color="17243A")
     ws["A1"].alignment = Alignment(vertical="center")
     ws.row_dimensions[1].height = 30
-    ws.append(["분야", "기사 제목", "핵심 내용", "스크랩 쪽"])
-    for cell in ws[2]:
-        cell.font = Font(name="맑은 고딕", bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="075EAA")
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-    thin = Side(style="thin", color="D7E2EE")
-    for row_idx, article in enumerate(articles, start=3):
-        ws.append([article["category"], article["title"], article["summary"], article["page"]])
-        for cell in ws[row_idx]:
-            cell.font = Font(name="맑은 고딕", size=10, color="202B3C")
-            cell.alignment = Alignment(vertical="top", wrap_text=True)
-            cell.border = Border(bottom=thin)
-        ws.row_dimensions[row_idx].height = max(42, min(88, 18 * (len(article["summary"]) // 52 + 1)))
-    for col, width in {"A": 23, "B": 42, "C": 88, "D": 12}.items():
+    ws.merge_cells("A2:C2")
+    ws["A2"] = "근로복지공단 | 일터에 안심, 생활에 안정"
+    ws["A2"].font = Font(name="맑은 고딕", size=9, bold=True, color="0877AA")
+    ws["D2"] = f"{report_date:%Y. %m. %d.} ({'월화수목금토일'[report_date.weekday()]})"
+    ws["D2"].font = Font(name="맑은 고딕", size=9, bold=True, color="075EAA")
+    ws["D2"].alignment = Alignment(horizontal="right")
+    ws.row_dimensions[2].height = 20
+    blue_rule = Side(style="medium", color="075EAA")
+    for cell in ws[1]:
+        cell.border = Border(top=blue_rule)
+    thin = Side(style="thin", color="CAD8E8")
+    current_row = 4
+
+    for section_no, category in enumerate(CATEGORIES, start=1):
+        ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=4)
+        heading = ws.cell(current_row, 1, f"{section_no}. {category}")
+        heading.font = Font(name="맑은 고딕", size=11, bold=True, color="075EAA")
+        heading.alignment = Alignment(vertical="center")
+        heading.border = Border(left=Side(style="medium", color="0086C9"), bottom=thin)
+        ws.row_dimensions[current_row].height = 22
+        current_row += 1
+
+        section_articles = [a for a in articles if a.get("category") == category]
+        for article in section_articles:
+            ws.cell(current_row, 1, f"• {article['title']}")
+            ws.cell(current_row, 1).font = Font(name="맑은 고딕", size=10, bold=True, color="17243A")
+            ws.cell(current_row, 1).alignment = Alignment(vertical="top", wrap_text=True)
+            ws.merge_cells(start_row=current_row, start_column=2, end_row=current_row, end_column=3)
+            ws.cell(current_row, 2, article["summary"])
+            ws.cell(current_row, 2).font = Font(name="맑은 고딕", size=9, color="17243A")
+            ws.cell(current_row, 2).alignment = Alignment(vertical="top", wrap_text=True)
+            ws.cell(current_row, 4, f"{article['page']}쪽")
+            ws.cell(current_row, 4).font = Font(name="맑은 고딕", size=8, color="64758B")
+            ws.cell(current_row, 4).alignment = Alignment(horizontal="right", vertical="top")
+            for col in range(1, 5):
+                ws.cell(current_row, col).border = Border(bottom=thin)
+            ws.row_dimensions[current_row].height = max(
+                30, min(72, 16 * (max(len(article["title"]) // 24, len(article["summary"]) // 58) + 1))
+            )
+            current_row += 1
+
+    for col, width in {"A": 39, "B": 46, "C": 34, "D": 12}.items():
         ws.column_dimensions[col].width = width
-    ws.freeze_panes = "A3"
-    ws.auto_filter.ref = f"A2:D{ws.max_row}"
+    ws.freeze_panes = "A4"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.orientation = "portrait"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
+    ws.page_margins.left = 0.45
+    ws.page_margins.right = 0.45
+    ws.page_margins.top = 0.45
+    ws.page_margins.bottom = 0.45
+    ws.print_area = f"A1:D{current_row - 1}"
     out = BytesIO()
     wb.save(out)
     return out.getvalue()
-
 
 def _font_name():
     regular_candidates = [
