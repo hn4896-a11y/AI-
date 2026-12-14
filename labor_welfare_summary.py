@@ -163,7 +163,7 @@ def _make_pdf(articles, report_date):
     left = 15 * mm
     right = 15 * mm
     bottom = 13 * mm
-    header_height = 28 * mm
+    header_height = 38 * mm
 
     def draw_header(canvas, doc):
         canvas.saveState()
