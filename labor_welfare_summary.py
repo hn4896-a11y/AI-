@@ -359,7 +359,7 @@ def build_digest(pdf_bytes, report_date):
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
         "article_count": len(articles),
-        "notice": "핵심 내용은 기사 본문 앞부분에서 자동 발췌했으며, 분야는 제목·본문의 단어로 자동 분류했습니다. 다운로드 전 결과를 확인해 주세요.",
+        "notice": "스크랩 PDF 목차의 인쇄 쪽 구간에 따라 7개 분야로 분류했습니다. 기사 내용은 본문 앞부분을 기준으로 정리했으니 다운로드 전에 확인해 주세요.",
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
