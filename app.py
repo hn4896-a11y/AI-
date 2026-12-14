@@ -629,7 +629,8 @@ footer {{
 .st-key-eff_sub3 button,
 .st-key-eff_sub4 button,
 .st-key-sum_sub1 button,
-.st-key-sum_sub2 button {{
+.st-key-sum_sub2 button,
+.st-key-sum_sub3 button {{
     background: rgba(255,255,255,.08) !important;
     color: #c2d6ff !important;
     border: 1px solid rgba(255,255,255,.2) !important;
@@ -640,7 +641,8 @@ footer {{
 .st-key-eff_sub3 button p,
 .st-key-eff_sub4 button p,
 .st-key-sum_sub1 button p,
-.st-key-sum_sub2 button p {{
+.st-key-sum_sub2 button p,
+.st-key-sum_sub3 button p {{
     color: #c2d6ff !important;
 }}
 
@@ -649,7 +651,8 @@ footer {{
 .st-key-eff_sub3 button:hover,
 .st-key-eff_sub4 button:hover,
 .st-key-sum_sub1 button:hover,
-.st-key-sum_sub2 button:hover {{
+.st-key-sum_sub2 button:hover,
+.st-key-sum_sub3 button:hover {{
     background: rgba(255,255,255,.2) !important;
     border-color: #9be7ff !important;
     color: #ffffff !important;
@@ -660,7 +663,8 @@ footer {{
 .st-key-eff_sub3 button:hover p,
 .st-key-eff_sub4 button:hover p,
 .st-key-sum_sub1 button:hover p,
-.st-key-sum_sub2 button:hover p {{
+.st-key-sum_sub2 button:hover p,
+.st-key-sum_sub3 button:hover p {{
     color: #ffffff !important;
 }}
 
