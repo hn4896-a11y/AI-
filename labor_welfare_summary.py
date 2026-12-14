@@ -3,7 +3,7 @@ from datetime import date
 from io import BytesIO
 from pathlib import Path
 import re
-import textwrap
+import html
 
 from pypdf import PdfReader
 from openpyxl import Workbook
@@ -56,6 +56,8 @@ def _extract_articles(pdf_bytes):
     seen = set()
     # 표지와 목차를 제외한 본문 페이지에서 기사 제목과 앞부분을 추출한다.
     for page_no, page in enumerate(reader.pages, start=1):
+        if page_no <= 2:  # 표지와 목차
+            continue
         raw = page.extract_text() or ""
         lines = [_clean(line) for line in raw.splitlines()]
         lines = [line for line in lines if not _is_noise(line)]
@@ -189,8 +191,10 @@ def _make_pdf(articles, report_date):
             continue
         story.append(Paragraph(f"{index}. {category}", section_style))
         for article in items:
+            title = html.escape(article["title"])
+            summary = html.escape(article["summary"])
             story.append(Paragraph(
-                f"• <b>{article['title']}</b>: {article['summary']} "
+                f"• <b>{title}</b>: {summary} "
                 f"<font color='#60758C'>(스크랩 {article['page']}쪽)</font>",
                 body_style,
             ))
@@ -215,10 +219,18 @@ def build_digest(pdf_bytes, report_date):
                     f"<span style='color:#718096'>(스크랩 {article['page']}쪽)</span></li>"
                 )
             preview_parts.append("</ul>")
+    xlsx_data = _make_xlsx(articles, report_date)
+    pdf_data = None
+    pdf_error = ""
+    try:
+        pdf_data = _make_pdf(articles, report_date)
+    except Exception as exc:
+        pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
         "article_count": len(articles),
-        "notice": "요약은 PDF 기사 본문 앞부분에서 자동 발췌했습니다. 분야 분류는 제목·본문의 단어를 기준으로 하므로 결과를 확인해 주세요.",
+        "notice": "핵심 내용은 기사 본문 앞부분에서 자동 발췌했으며, 분야는 제목·본문의 단어로 자동 분류했습니다. 다운로드 전 결과를 확인해 주세요.",
         "preview_html": "".join(preview_parts),
-        "xlsx": _make_xlsx(articles, report_date),
-        "pdf": _make_pdf(articles, report_date),
+        "xlsx": xlsx_data,
+        "pdf": pdf_data,
+        "pdf_error": pdf_error,
     }
