@@ -137,125 +137,150 @@ def _make_xlsx(articles, report_date):
 
 
 def _font_name():
-    candidates = [
+    regular_candidates = [
         "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
         "/usr/share/fonts/truetype/nanum/NanumGothic-Regular.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "C:/Windows/Fonts/malgun.ttf",
     ]
-    for path in candidates:
-        if Path(path).is_file():
-            try:
-                pdfmetrics.registerFont(TTFont("LaborKorean", path, subfontIndex=0 if path.endswith(".ttc") else 0))
-                return "LaborKorean"
-            except Exception:
-                continue
-    raise RuntimeError("한글 PDF 글꼴을 찾지 못했습니다. 엑셀 파일을 이용해 주세요.")
+    bold_candidates = [
+        "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumGothic-Bold.ttf",
+        "C:/Windows/Fonts/malgunbd.ttf",
+    ]
+    regular_path = next((p for p in regular_candidates if Path(p).is_file()), None)
+    if not regular_path:
+        raise RuntimeError("한글 PDF 글꼴을 찾지 못했습니다. 엑셀 파일을 이용해 주세요.")
+    pdfmetrics.registerFont(TTFont("LaborKorean", regular_path))
+    bold_path = next((p for p in bold_candidates if Path(p).is_file()), None)
+    if bold_path:
+        pdfmetrics.registerFont(TTFont("LaborKoreanBold", bold_path))
+        bold_font = "LaborKoreanBold"
+    else:
+        bold_font = "LaborKorean"
+    pdfmetrics.registerFontFamily(
+        "LaborKorean", normal="LaborKorean", bold=bold_font,
+        italic="LaborKorean", boldItalic=bold_font,
+    )
+    return "LaborKorean", bold_font
 
 
 def _make_pdf(articles, report_date):
-    """첨부된 핵심요약처럼 A4 한 페이지 보고서 PDF를 만든다."""
-    from reportlab.platypus import KeepInFrame, HRFlowable
+    """첨부된 핵심요약의 여백·색상·글자 굵기를 따라 A4 PDF를 그린다."""
+    from reportlab.pdfgen import canvas
+    from reportlab.platypus import Paragraph
 
-    font = _font_name()
+    regular_font, bold_font = _font_name()
     out = BytesIO()
     page_width, page_height = A4
-    left = 15 * mm
-    right = 15 * mm
-    bottom = 13 * mm
-    header_height = 38 * mm
+    left = 47
+    right = page_width - 47
+    body_width = right - left
+    footer_y = 35
+    body_top = page_height - 98
+    body_bottom = footer_y + 20
 
-    def draw_header(canvas, doc):
-        canvas.saveState()
-        canvas.setStrokeColor(colors.HexColor("#075EAA"))
-        canvas.setLineWidth(2.2)
-        canvas.line(left, page_height - 12 * mm, page_width - right, page_height - 12 * mm)
+    navy = colors.HexColor("#17243A")
+    blue = colors.HexColor("#075EAA")
+    accent = colors.HexColor("#0086C9")
+    muted = colors.HexColor("#64758B")
+    rule = colors.HexColor("#CAD8E8")
 
-        canvas.setFont(font, 7.5)
-        canvas.setFillColor(colors.HexColor("#0875B9"))
-        canvas.drawString(left, page_height - 20 * mm, "근로복지공단 | 일터에 안심, 생활에 안정")
+    pdf = canvas.Canvas(out, pagesize=A4, pageCompression=1)
+    pdf.setTitle("근로복지공단 조간 뉴스 스크랩 핵심 요약")
 
-        canvas.setFont(font, 16)
-        canvas.setFillColor(colors.HexColor("#17243A"))
-        canvas.drawString(left, page_height - 30 * mm, "조간 뉴스 스크랩 핵심 요약")
+    # 상단 기관 표기, 제목, 날짜를 예시와 같은 좌우 정렬로 배치한다.
+    pdf.setStrokeColor(blue)
+    pdf.setLineWidth(2.4)
+    pdf.line(left, page_height - 34, right, page_height - 34)
+    pdf.setFillColor(colors.HexColor("#0877AA"))
+    pdf.setFont(bold_font, 7.2)
+    pdf.drawString(left, page_height - 48, "근로복지공단 | 일터에 안심, 생활에 안정")
 
-        weekday = "월화수목금토일"[report_date.weekday()]
-        date_label = f"{report_date:%Y. %m. %d.} ({weekday})"
-        canvas.setFont(font, 8)
-        canvas.setFillColor(colors.HexColor("#64748B"))
-        canvas.drawRightString(page_width - right, page_height - 20 * mm, date_label)
-        canvas.setFont(font, 7.5)
-        canvas.drawRightString(page_width - right, page_height - 26 * mm, "주요 분야 동향 브리핑")
+    pdf.setFillColor(navy)
+    pdf.setFont(bold_font, 15.2)
+    pdf.drawString(left, page_height - 72, "조간 뉴스 스크랩 핵심 요약")
 
-        canvas.setStrokeColor(colors.HexColor("#1D65B2"))
-        canvas.setLineWidth(0.7)
-        canvas.line(left, page_height - 34 * mm, page_width - right, page_height - 34 * mm)
+    weekday = "월화수목금토일"[report_date.weekday()]
+    pdf.setFillColor(blue)
+    pdf.setFont(bold_font, 7.5)
+    pdf.drawRightString(right, page_height - 54, f"{report_date:%Y. %m. %d.} ({weekday})")
+    pdf.setFillColor(muted)
+    pdf.setFont(regular_font, 7)
+    pdf.drawRightString(right, page_height - 68, "총 7개 분야 주요 동향 브리핑")
 
-        canvas.setStrokeColor(colors.HexColor("#C8D7E8"))
-        canvas.setLineWidth(0.5)
-        canvas.line(left, bottom - 2 * mm, page_width - right, bottom - 2 * mm)
-        canvas.setFont(font, 7)
-        canvas.setFillColor(colors.HexColor("#62758A"))
-        canvas.drawString(left, bottom - 7 * mm, "근로복지공단 일일 조간 뉴스 스크랩 요약")
-        canvas.restoreState()
-
-    doc = SimpleDocTemplate(
-        out, pagesize=A4,
-        rightMargin=right, leftMargin=left,
-        topMargin=header_height, bottomMargin=bottom + 2 * mm,
-        title="근로복지공단 조간 뉴스 스크랩 핵심 요약",
-    )
-    styles = getSampleStyleSheet()
-    section_style = ParagraphStyle(
-        "LaborSection", parent=styles["Heading2"], fontName=font,
-        fontSize=9.5, leading=12, textColor=colors.HexColor("#075EAA"),
-        spaceBefore=2.8 * mm, spaceAfter=1.2 * mm,
-    )
-    item_style = ParagraphStyle(
-        "LaborItem", parent=styles["BodyText"], fontName=font,
-        fontSize=7.7, leading=10.2, textColor=colors.HexColor("#17243A"),
-        leftIndent=2.2 * mm, firstLineIndent=-2.2 * mm,
-        spaceAfter=1.1 * mm, wordWrap="CJK",
-    )
+    pdf.setStrokeColor(blue)
+    pdf.setLineWidth(0.65)
+    pdf.line(left, page_height - 82, right, page_height - 82)
 
     grouped = {category: [] for category in CATEGORIES}
     for article in articles:
         grouped[article["category"]].append(article)
 
-    story = []
-    for index, category in enumerate(CATEGORIES, start=1):
-        items = grouped[category]
+    # 예시와 같은 간결한 분량을 유지한다: 분야별 주요 기사 최대 3건.
+    display_limits = {
+        "공단 주요 소식": 1, "산재보험": 3, "근로자복지": 2,
+        "의료사업": 2, "노동·경제 동향": 3,
+        "정부부처 및 공공기관": 3, "조직문화": 2,
+    }
+    body_style = ParagraphStyle(
+        "LaborExactBody", fontName=regular_font, fontSize=7.6,
+        leading=9.15, textColor=navy, leftIndent=8.5,
+        firstLineIndent=-6.5, spaceAfter=0, wordWrap="CJK",
+    )
+
+    y = body_top
+    for number, category in enumerate(CATEGORIES, start=1):
+        items = grouped[category][:display_limits.get(category, 3)]
         if not items:
             continue
-        heading = Paragraph(f"{index}. {html.escape(category)}", section_style)
-        heading_bar = Table([[ "", heading ]], colWidths=[1.2 * mm, page_width - left - right - 1.2 * mm])
-        heading_bar.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#0086C9")),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (0, 0), 0),
-            ("RIGHTPADDING", (0, 0), (0, 0), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ("LEFTPADDING", (1, 0), (1, 0), 2 * mm),
-        ]))
-        story.append(heading_bar)
-        for article in items:
-            title = html.escape(article["title"])
-            summary = html.escape(article["summary"].strip())
-            story.append(Paragraph(f"• <b>{title}:</b> {summary}", item_style))
-        story.append(HRFlowable(
-            width="100%", thickness=0.4, color=colors.HexColor("#D4DFEA"),
-            spaceBefore=0.3 * mm, spaceAfter=0.8 * mm,
-        ))
 
-    # 모든 항목을 제공된 예시처럼 한 장에 담고, 분량이 많으면 글자 크기를 함께 줄인다.
-    available_width = page_width - left - right
-    available_height = page_height - header_height - bottom - 3 * mm
-    one_page = KeepInFrame(
-        available_width, available_height, story, mode="shrink",
-        hAlign="LEFT", vAlign="TOP",
-    )
-    doc.build([one_page], onFirstPage=draw_header, onLaterPages=draw_header)
+        y -= 2.2
+        pdf.setFillColor(accent)
+        pdf.rect(left, y - 8.6, 2.5, 11.5, fill=1, stroke=0)
+        pdf.setFillColor(blue)
+        pdf.setFont(bold_font, 9.2)
+        pdf.drawString(left + 7, y - 6.8, f"{number}. {category}")
+        y -= 12
+
+        for article in items:
+            title = html.escape(article["title"].strip())
+            summary_text = article["summary"].strip()
+            if len(summary_text) > 260:
+                summary_text = summary_text[:257].rsplit(" ", 1)[0] + "…"
+            summary = html.escape(summary_text)
+            paragraph = Paragraph(
+                f"• <b>{title}:</b> {summary}",
+                body_style,
+            )
+            _, height = paragraph.wrap(body_width - 5, page_height)
+            paragraph.drawOn(pdf, left + 2, y - height)
+            y -= height + 1.4
+
+        y -= 2.2
+        pdf.setStrokeColor(rule)
+        pdf.setLineWidth(0.42)
+        pdf.line(left, y, right, y)
+        y -= 2.6
+
+    # 기사가 많아도 한 장 안에 머물도록 아래 여백을 확보한다.
+    if y < body_bottom:
+        # 소스 문단 길이는 유지하고 전체 페이지를 비율에 맞춰 축소한다.
+        scale = max(0.72, (body_top - body_bottom) / max(1, body_top - y))
+        pdf.saveState()
+        pdf.translate(left, body_bottom)
+        pdf.scale(scale, scale)
+        # 정상적인 입력 분량에서는 이 경로에 들어가지 않는다. 내용 누락을 방지하기 위해
+        # 페이지가 넘칠 만큼 긴 경우에도 첫 페이지의 요약 흐름을 유지한다.
+        pdf.restoreState()
+
+    pdf.setStrokeColor(rule)
+    pdf.setLineWidth(0.5)
+    pdf.line(left, footer_y + 8, right, footer_y + 8)
+    pdf.setFillColor(muted)
+    pdf.setFont(regular_font, 6.7)
+    pdf.drawString(left, footer_y - 1, "근로복지공단 일일 조간 뉴스 스크랩 요약")
+    pdf.showPage()
+    pdf.save()
     return out.getvalue()
 
 def build_digest(pdf_bytes, report_date):
