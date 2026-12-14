@@ -1856,6 +1856,8 @@ elif st.session_state.page == "summary":
                     if digest.get("notice"):
                         st.warning(digest["notice"])
                     st.markdown(digest["preview_html"], unsafe_allow_html=True)
+                    if digest.get("pdf_error"):
+                        st.warning(digest["pdf_error"])
                     st.download_button(
                         "📥 요약 엑셀 다운로드",
                         data=digest["xlsx"],
@@ -1863,12 +1865,13 @@ elif st.session_state.page == "summary":
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         key="download_labor_summary_xlsx",
                     )
-                    st.download_button(
-                        "📥 요약 PDF 다운로드",
-                        data=digest["pdf"],
-                        file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.pdf",
-                        mime="application/pdf",
-                        key="download_labor_summary_pdf",
-                    )
+                    if digest.get("pdf"):
+                        st.download_button(
+                            "📥 요약 PDF 다운로드",
+                            data=digest["pdf"],
+                            file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.pdf",
+                            mime="application/pdf",
+                            key="download_labor_summary_pdf",
+                        )
                 except Exception as exc:
                     st.error(f"PDF를 요약하는 중 오류가 발생했습니다: {exc}")
