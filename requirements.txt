@@ -5,3 +5,5 @@ beautifulsoup4
 openpyxl
 pillow
 lxml
+pypdf
+reportlab
