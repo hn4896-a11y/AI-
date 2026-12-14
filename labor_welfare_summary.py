@@ -33,8 +33,7 @@ CATEGORY_TERMS = {
     "조직문화": ("육아", "청년", "직장", "조직문화", "인재", "일·가정"),
 }
 SKIP_LINES = (
-    "근로복지공단", "worker's compensation", "뉴스스크랩", "목차",
-    "온라인", "신문", "조간", "http", "www.", "page ",
+    "worker's compensation", "뉴스스크랩", "목차", "http", "www.", "page ",
 )
 
 
