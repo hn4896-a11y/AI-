@@ -288,10 +288,6 @@ def _make_pdf(articles, report_date):
             pdf.line(left, y, right, y)
             y -= 2.6 * scale
     pdf.setStrokeColor(rule)
-            pdf.setLineWidth(0.42 * scale)
-            pdf.line(left, y, right, y)
-            y -= 2.6 * scale
-    pdf.setStrokeColor(rule)
     pdf.setLineWidth(0.5)
     pdf.line(left, footer_y + 8, right, footer_y + 8)
     pdf.setFillColor(muted)
@@ -309,14 +305,14 @@ def build_digest(pdf_bytes, report_date):
     preview_parts = []
     for index, category in enumerate(CATEGORIES, start=1):
         preview_parts.append(f"<h4>{index}. {category}</h4><ul>")
-            for article in grouped[category]:
-                safe_title = (article["title"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-                safe_summary = (article["summary"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-                preview_parts.append(
-                    f"<li><b>{safe_title}</b>: {safe_summary} "
-                    f"<span style='color:#718096'>(스크랩 {article['page']}쪽)</span></li>"
-                )
-            preview_parts.append("</ul>")
+        for article in grouped[category]:
+            safe_title = (article["title"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+            safe_summary = (article["summary"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+            preview_parts.append(
+                f"<li><b>{safe_title}</b>: {safe_summary} "
+                f"<span style='color:#718096'>(스크랩 {article['page']}쪽)</span></li>"
+            )
+        preview_parts.append("</ul>")
     xlsx_data = _make_xlsx(articles, report_date)
     pdf_data = None
     pdf_error = ""
