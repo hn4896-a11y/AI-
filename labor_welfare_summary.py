@@ -56,23 +56,49 @@ def _sentences(body):
 
 # General topic families, not date-specific facts.
 TOPICS = [
-    [("공단 사회공헌·ESG", "자원순환 재활용 ESG 장관상 사회공헌"), ("공단 주요 사업", "근로복지공단 지원 서비스")],
-    [("사업장 안전관리", "안전규칙 특별감독 산업안전 사망 중대재해"), ("회식 중 사고 산재 인정", "회식 만취 과음"), ("직업성 질환", "폐암 직업병 급식 직업성")],
-    [("퇴직연금 제도", "퇴직연금 기금형"), ("임금·퇴직금 체불", "체불")],
+    [("ESG 자원순환·사회공헌", "자원순환 재활용 ESG 장관상 사회공헌"), ("공단 주요 사업", "근로복지공단 지원 서비스")],
+    [("사업장 안전규칙 위반·감독", "안전규칙 특별감독 산업안전 사망 중대재해"), ("회식 중 사고 산재 인정", "회식 만취 과음"), ("직업성 질환", "폐암 직업병 급식 직업성")],
+    [("퇴직연금 제도 논의", "퇴직연금 기금형"), ("임금·퇴직금 체불", "체불")],
     [("공공보건의료", "공공보건의료 성과보고회 필수의료"), ("의료AI 도입 및 임상 근거", "의료AI 의료인공지능 혁신의료기술")],
     [("청년 고용", "청년 고용보험 채용"), ("노동권 및 근로자 보호", "근로자추정 기본법"), ("산업 특례 및 입법", "반도체 연장근로 초광역특위 메가특구"), ("노동감독 및 노사관계", "노동감독 고객센터 숙련기술 노사관계")],
     [("재정·인재 양성", "예타 예비타당성 인재양성 석박사"), ("부동산·건설업 동향", "토허제 토지거래 건설사 담합"), ("AI 서비스·개인정보 보호", "모두의AI 개인정보 정보유출 해킹")],
-    [("육아휴직 제도", "육아휴직 부정수급"), ("정년연장 논쟁", "정년연장")]
+    [("육아휴직 급여·제도 관리", "육아휴직 부정수급"), ("정년연장 논쟁", "정년연장")]
 ]
+
+def _clean_headline(t):
+    t = re.sub(r"\s+", " ", t).strip()
+    # Repair known domain vocabulary without guessing names or numbers.
+    vocab = "근로복지공단 폐전자제품 온실가스 산업안전보건법 안전규칙 특별감독 산재승인 급식노동자 퇴직연금 국민연금 임금체불 공공보건의료 성과보고회 혁신의료기술 임상연구 고용보험 근로자추정제 특별연장근로 노동감독 토지거래허가구역 개인정보 육아휴직 부정수급 정년연장".split()
+    for word in vocab:
+        t = re.sub(r"\s*".join(map(re.escape,word)),word,t)
+    t = re.sub(r"(\d)\s+(톤|건|명|억|조|개월|만|원|곳|년|%)",r"\1\2",t)
+    return t.strip(" ·…")
+
+def _valid_deck(t):
+    if not 10 <= len(t) <= 110 or re.search(r"[A-Za-z]{3,}|[\[\]@=]|기자|기고|무단전재",t):
+        return False
+    if len(re.findall(r"(?<![가-힣])[가-힣](?![가-힣])",t)) > 3:
+        return False
+    return bool(re.search(r"수상|감축|재활용|기부|적발|감소|증가|확대|추진|촉구|논의|검토|조사|유출|승인|부정수급|실형|필요|과제|연구|강화|위반",t))
+
+def _report_phrase(t):
+    t = _clean_headline(t)
+    t = re.sub(r"[“”\"‘’]", "", t)
+    t = re.sub(r"(?:…|\.{2,})", ", ", t)
+    t = re.sub(r"했다[.]?$","함",t)
+    t = re.sub(r"한다[.]?$","추진" ,t) if t.endswith("추진한다") else t
+    t = re.sub(r"줄었다[.]?$","감소",t)
+    t = re.sub(r"늘었다[.]?$","증가",t)
+    return t.rstrip(" .") + "."
 
 def _toc(reader):
     # Printed page numbers are mapped to actual PDF indices using page footers.
     entries = {}
+    cat = None
     for i in range(1, min(5, len(reader.pages))):
         raw = reader.pages[i].extract_text() or ""
         if re.fullmatch(r"\s*-\s*\d+\s*-\s*", raw):
             break
-        cat = None
         for line in raw.splitlines():
             line = line.strip()
             if "인사동정" in _norm(line):
@@ -81,8 +107,6 @@ def _toc(reader):
             found = _category(line)
             if found:
                 cat = found
-            if "자원순환" in line and "어워즈" in line:
-                cat = CATEGORIES[0]
             m = re.search(r"(.+?)\s+(\d{1,3})\s*$", line)
             if m and cat:
                 title = re.sub(r"^.*?온라인\s+", "", m[1]).strip()
@@ -118,15 +142,18 @@ def _extract_articles(pdf_bytes, progress=None):
         data = pytesseract.image_to_data(im, lang="kor+eng", config="--psm 11", output_type=Output.DICT, timeout=35)
         groups = {}
         for i, word in enumerate(data["text"]):
-            if not word.strip() or float(data["conf"][i]) < 25:
+            if not word.strip() or float(data["conf"][i]) < 55:
                 continue
             key = tuple(data[k][i] for k in ("block_num","par_num","line_num"))
             groups.setdefault(key, []).append((data["left"][i],data["top"][i],data["height"][i],word))
         return sorted((min(x[1] for x in g), max(x[2] for x in g), " ".join(x[3] for x in sorted(g))) for g in groups.values())
     try:
-        for n, (printed, idx) in enumerate(sorted(mapping.items())):
+        targets = [(p, mapping[p]) for p in sorted(toc) if p in mapping]
+        if not targets:
+            raise ValueError("목차에서 기사 시작 쪽을 확인하지 못했습니다. 목차 텍스트가 포함된 스크랩 PDF를 사용해 주세요.")
+        for n, (printed, idx) in enumerate(targets):
             if progress:
-                progress(n / max(1,len(mapping)) * .9, f"스크랩 {printed}쪽 제목 위치 확인 중")
+                progress(n / max(1,len(targets)) * .9, f"스크랩 {printed}쪽 제목 위치 확인 중")
             page = doc[idx]
             try:
                 # Low resolution geometry only: no OCR of the whole page.
@@ -174,7 +201,7 @@ def _extract_articles(pdf_bytes, progress=None):
                 if "인사동정" in _norm(header): break
                 cat = _category(header)
                 if "자원순환" in _norm(header) or "어워즈" in _norm(header): cat = CATEGORIES[0]
-                active = cat or active or (toc.get(printed) or (None,))[0]
+                active = toc[printed][0]
                 if not active: continue
                 lines = region(max(0,top-3),bottom,2.5)
                 lines = [(y,z,t) for y,z,t in lines if len(_norm(t))>=5 and not re.search(r"기자\s*=|무단전재|20\d{2}\s*년",t)]
@@ -182,10 +209,10 @@ def _extract_articles(pdf_bytes, progress=None):
                     failures.append(idx+1); continue
                 y,size,title = max(lines,key=lambda x:x[1])
                 titles = [t for yy,hh,t in lines if abs(yy-y)<=size*1.7 and hh>=size*.82]
-                title = " ".join(titles)
+                title = _clean_headline(toc[printed][1])
                 decks = [t for yy,hh,t in lines if y+size*.8<yy<=y+size*5 and size*.52<=hh<size*.82 and not t.endswith("다.")]
                 if len(_norm(title))<8: continue
-                records.append(dict(title=title,summary=" · ".join(dict.fromkeys(decks[:3])),page=idx+1,category=active,printed=printed))
+                records.append(dict(title=title,summary=" · ".join(t for t in dict.fromkeys(_clean_headline(d) for d in decks[:3]) if _valid_deck(t)),page=idx+1,category=active,printed=printed))
             except Exception:
                 failures.append(idx+1)
             finally:
@@ -193,6 +220,12 @@ def _extract_articles(pdf_bytes, progress=None):
                 time.sleep(.12)
     finally:
         doc.close()
+    seen = {a["printed"] for a in records}
+    for printed, idx in targets:
+        if printed not in seen:
+            cat, title = toc[printed]
+            records.append(dict(title=_clean_headline(title), summary="", page=idx+1, category=cat, printed=printed))
+            failures.append(idx+1)
     if progress: progress(.92,"공단 업무 관련성 및 유사 주제 통합 중")
     result = []
     for ci,cat in enumerate(CATEGORIES):
@@ -222,7 +255,7 @@ def _extract_articles(pdf_bytes, progress=None):
                     if t and not any(_similar(t,p)>.55 or _norm(t) in _norm(p) for p in parts):
                         parts.append(t)
             # Extractive report wording: no facts or causal claims invented.
-            summary = "; ".join(parts[:5])
+            summary = " ".join(_report_phrase(t) for t in parts[:3])
             ranked.append((max(x[0] for x in items),dict(title=label,summary=summary,page=min(a["page"] for a in chosen),category=cat)))
         ranked.sort(key=lambda x:(-x[0],x[1]["page"]))
         result.extend(a for _,a in sorted(ranked[:LIMITS[cat]],key=lambda x:x[1]["page"]))
