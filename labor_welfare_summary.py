@@ -57,180 +57,96 @@ def _sentences(body):
 def _extract_articles(pdf_bytes, progress=None):
     import os
     import time
-    # Tesseract subprocess inherits this limit; avoid multi-core CPU bursts.
-    os.environ['OMP_THREAD_LIMIT'] = '1'
     import pypdfium2 as pdfium
     import pytesseract
-    from PIL import ImageOps
-    reader = PdfReader(BytesIO(pdf_bytes))
-    if reader.is_encrypted:
-        raise ValueError("암호가 설정된 PDF는 처리할 수 없습니다.")
+    from pytesseract import Output
+    os.environ["OMP_THREAD_LIMIT"] = "1"
     doc = pdfium.PdfDocument(pdf_bytes)
     records, failures = [], []
-    current = None
     active = None
     try:
-        for idx, page in enumerate(reader.pages):
+        for idx in range(1, len(doc)):
             if progress:
-                progress(idx / max(1, len(reader.pages)) * 0.9, f'PDF {idx+1}/{len(reader.pages)}쪽 분석 중')
-            raw = page.extract_text() or ""
-            if idx == 0:
-                continue
-            # 본문 텍스트가 없는 지면도 개별적으로 OCR한다.
-            if len(re.findall(r"[가-힣]", raw)) < 120:
+                progress(idx / max(1, len(doc)) * .9, f"PDF {idx+1}/{len(doc)}쪽 제목·소제목 확인 중")
+            page = doc[idx]
+            try:
+                # Only render upper 40% of the page, never OCR the full article.
+                w, h = page.get_size()
+                bitmap = page.render(scale=2.2, crop=(0, h*.60, 0, 0), grayscale=True)
                 try:
-                    p = doc[idx]
+                    im = bitmap.to_pil()
                     try:
-                        def recognize(scale):
-                            bitmap = p.render(scale=scale, grayscale=True)
-                            try:
-                                im = ImageOps.grayscale(bitmap.to_pil())
-                                try:
-                                    return pytesseract.image_to_string(im, lang="kor+eng", config="--psm 3", timeout=90)
-                                finally:
-                                    im.close()
-                            finally:
-                                bitmap.close()
-                        raw = recognize(2.0)
-                        # Retry only sparse/poorly recognized pages at original resolution.
-                        if len(re.findall(r"[가-힣]", raw)) < 120 or raw.count("�") > 5:
-                            retry = recognize(3.0)
-                            if len(re.findall(r"[가-힣]", retry)) > len(re.findall(r"[가-힣]", raw)):
-                                raw = retry
+                        data = pytesseract.image_to_data(im, lang="kor+eng", config="--psm 11", output_type=Output.DICT, timeout=45)
                     finally:
-                        p.close()
-                        time.sleep(0.25)
-                except Exception:
-                    failures.append(idx + 1)
+                        im.close()
+                finally:
+                    bitmap.close()
+                groups = {}
+                for i, word in enumerate(data["text"]):
+                    if not word.strip() or float(data["conf"][i]) < 25:
+                        continue
+                    key = tuple(data[k][i] for k in ("block_num","par_num","line_num"))
+                    g = groups.setdefault(key, [])
+                    g.append((data["left"][i], data["top"][i], data["height"][i], word))
+                lines = []
+                for g in groups.values():
+                    g.sort()
+                    txt = " ".join(x[3] for x in g)
+                    lines.append((min(x[1] for x in g), max(x[2] for x in g), txt))
+                lines.sort()
+                header = " ".join(t for _,_,t in lines[:5])
+                if "목차" in header:
                     continue
-            lines = [re.sub(r"\s+", " ", x).strip() for x in raw.splitlines() if x.strip()]
-            if not lines:
-                failures.append(idx + 1)
-                continue
-            header = " ".join(lines[:4])
-            if "목차" in header or "뉴스스크랩" in _norm(header) and not active:
-                continue
-            if "인사동정" in _norm(header):
-                active, current = None, None
-                continue
-            cat = _category(header)
-            if cat and cat != active:
-                active, current = cat, None
-            if not active:
-                continue
-            clean = [x for x in lines if not (
-                _norm(x) in [_norm(c) for c in CATEGORIES]
-                or re.fullmatch(r"[-–\s]*\d+[-–\s]*", x)
-                or "worker" in x.lower()
-                or _norm(x) == "근로복지공단")]
-            if len(" ".join(clean)) < 65:
-                failures.append(idx + 1)
-                continue
-            date_idx = next((i for i,x in enumerate(clean[:12]) if re.search(r"20\d{2}\s*[-년./]\s*\d{1,2}", x)), None)
-            candidates = [(i,x) for i,x in enumerate(clean[:12]) if 10 <= len(x) <= 110
-                          and not re.search(r"20\d{2}\s*[-년./]|기자\s*=|[.!?]$", x)
-                          and len(re.findall(r"[가-힣]", x)) >= 8]
-            # 날짜/매체 표기가 있는 페이지를 새 기사로 보고 나머지는 이어 붙인다.
-            if current is None or date_idx is not None:
+                if "인사동정" in _norm(header):
+                    active = None
+                    continue
+                active = _category(header) or active
+                if not active:
+                    failures.append(idx+1)
+                    continue
+                candidates = [(y,h,t) for y,h,t in lines if len(re.findall(r"[가-힣]",t)) >= 5
+                              and not _category(t) and not re.search(r"뉴스\s*스크랩|20\d{2}\s*[./년-]|기자\s*=|무단전재",t)
+                              and not t.endswith(("다.", "다．"))]
                 if not candidates:
-                    failures.append(idx + 1)
+                    failures.append(idx+1)
                     continue
-                pos, title = max(candidates, key=lambda v: (len(v[1]), -v[0]))
-                current = dict(title=title, body=" ".join(clean), page=idx+1, category=active)
-                records.append(current)
-            else:
-                current["body"] += " " + " ".join(clean)
+                # Large type identifies headline; smaller nearby display type identifies decks.
+                sizes = sorted(h for _,h,_ in candidates)
+                baseline = sizes[len(sizes)//2]
+                y, size, title = max(candidates, key=lambda x: (x[1], -x[0]))
+                if size < baseline * 1.18:
+                    failures.append(idx+1)
+                    continue
+                title_lines = [t for yy,hh,t in candidates if abs(yy-y) <= size*1.8 and hh >= size*.80]
+                title = " ".join(title_lines)
+                decks = [t for yy,hh,t in candidates if y+size*.7 < yy <= y+size*5
+                         and hh >= max(baseline*1.12,size*.43) and hh < size*.8
+                         and t not in title_lines]
+                summary = " · ".join(dict.fromkeys(decks[:3])) or title
+                records.append(dict(title=title, summary=summary, page=idx+1, category=active))
+            except Exception:
+                failures.append(idx+1)
+            finally:
+                page.close()
+                time.sleep(.15)
     finally:
         doc.close()
     if progress:
-        progress(0.92, '분야별 핵심 기사 선별 및 통합 중')
-    output = []
+        progress(.92, "제목·소제목 기준 핵심 기사 선별 중")
+    result = []
     for cat, terms in zip(CATEGORIES, TERMS):
-        keywords = terms.split()
-        ranked = []
-        for a in records:
-            if a["category"] != cat:
-                continue
-            sentences = _sentences(a["body"])
-            if not sentences:
-                failures.append(a["page"])
-                continue
-            def score(sentence):
-                return (sum(2 for k in keywords if k in sentence)
-                        + min(3, len(re.findall(r"\d+(?:[.,]\d+)?\s*(?:%|명|억|조|건|년|개월|원)", sentence)))
-                        + sum(1 for k in ("발표", "확대", "도입", "인정", "추진", "감소", "증가", "결정") if k in sentence)
-                        + 2 * _similar(a["title"], sentence))
-            best = sorted(enumerate(sentences), key=lambda v: (-score(v[1]), v[0]))
-            chosen = [best[0]]
-            for item in best[1:]:
-                if len(chosen[0][1]) + len(item[1]) <= 220 and _similar(chosen[0][1], item[1]) < .45:
-                    chosen.append(item)
-                    break
-            summary = " ".join(x[1] for x in sorted(chosen))
-            ranked.append((score(best[0][1]) + sum(2 for k in keywords if k in a["title"]),
-                           dict(title=a["title"], summary=summary, page=a["page"], category=cat)))
+        def score(a):
+            t = a["title"] + " " + a["summary"]
+            return sum(3 for k in terms.split() if k in t) + min(4,len(re.findall(r"\d+",t)))
         selected = []
-        for _, a in sorted(ranked, key=lambda v: -v[0]):
-            if any(_similar(a["title"], b["title"]) >= .35 or _similar(a["summary"], b["summary"]) >= .45 for b in selected):
+        for a in sorted((x for x in records if x["category"] == cat), key=score, reverse=True):
+            if any(_similar(a["title"], b["title"]) >= .35 for b in selected):
                 continue
             selected.append(a)
             if len(selected) >= LIMITS[cat]:
                 break
-        output.extend(selected)
-    return _reference_topics(records, output), sorted(set(failures))
-
-REFERENCE_TOPICS = [[0,"ESG 자원순환 어워즈 장관상 수상",["자원순환","폐전기","어워즈"]],[1,"HD현대중공업 안전규칙 위반",["HD현대중공업","특별감독"]],[1,"회식 중 사고 산재 인정 기준",["회식","과음"]],[1,"급식노동자 직업성 폐암",["급식","폐암"]],[2,"기금형 퇴직연금 논의",["퇴직연금","기금형"]],[2,"건설업 임금·퇴직금 체불",["체불","퇴직금"]],[3,"공공보건의료 성과보고회",["성과보고회","공공보건의료"]],[3,"의료AI 공공시장 확대 및 임상 근거",["의료AI","의료 AI","혁신의료기술","AI 고속도로"]],[4,"청년 고용 악화",["청년","고용보험"]],[4,"일하는 사람 기본법·근로자추정제",["근로자추정","근로자 추정","일하는 사람 기본법"]],[4,"반도체 연장근로 특례·메가특구",["특별연장근로","메가특구","초광역특위"]],[4,"노동감독 및 공공기관 노사관계",["노동감독","고객센터","숙련기술"]],[5,"예타 면제·인재 양성",["예타","예비타당성","BK21","인재 양성"]],[5,"부동산·건설업 동향",["토지거래허가","리베이트","건설사"]],[5,"AI 서비스·개인정보 보호",["모두의 AI","전자여행허가","개인정보 유출"]],[6,"육아휴직 급여 부정수급",["육아휴직","부정수급"]],[6,"정년연장 논쟁",["정년연장","정년 연장"]]]
-
-def _reference_topics(records, fallback):
-    # 예시 보고서의 주제 묶음을 우선 적용하되, 실제 원문에서 확인된 문장만 사용한다.
-    result = []
-    for index, cat in enumerate(CATEGORIES):
-        used = set()
-        section = []
-        for ci, label, keys in REFERENCE_TOPICS:
-            if ci != index:
-                continue
-            candidates = []
-            for a in records:
-                if a["category"] != cat or a["page"] in used:
-                    continue
-                title = _norm(a["title"])
-                body = _norm(a["body"])
-                hits = sum(_norm(k) in body for k in keys)
-                title_hits = sum(_norm(k) in title for k in keys)
-                if not hits or (not title_hits and hits < 2):
-                    continue
-                sentences = _sentences(a["body"])
-                def rank(t):
-                    return (4 * sum(_norm(k) in _norm(t) for k in keys)
-                            + min(4, len(re.findall(r"\d", t)))
-                            + sum(k in t for k in ("추진", "지적", "촉구", "필요", "발표", "적발", "감소", "확대")))
-                relevant = [t for t in sentences if any(_norm(k) in _norm(t) for k in keys)]
-                if relevant:
-                    best = max(relevant, key=rank)
-                    candidates.append((title_hits * 5 + hits + rank(best), a, best))
-            if not candidates:
-                continue
-            candidates.sort(key=lambda x: -x[0])
-            _, first, sentence = candidates[0]
-            parts = [sentence]
-            used.add(first["page"])
-            for _, other, extra in candidates[1:]:
-                if other["page"] != first["page"] and _similar(sentence, extra) < .35 and len(sentence) + len(extra) <= 220:
-                    parts.append(extra)
-                    used.add(other["page"])
-                    break
-            # 제목은 실제 확인된 기사 제목을 사용하여 예시의 복합 주제가 사실처럼 추가되는 것을 방지한다.
-            title = first["title"]
-            if len(parts) > 1 and all(any(_norm(k) in _norm(t) for t in parts) for k in keys[:1]):
-                title = label if all(_norm(k) in _norm(" ".join(parts)) for k in keys) else title
-            section.append(dict(title=title, summary=" ".join(parts), page=first["page"], category=cat))
-        for a in fallback:
-            if a["category"] == cat and a["page"] not in used and len(section) < LIMITS[cat]:
-                if not any(_similar(a["summary"], b["summary"]) >= .35 for b in section):
-                    section.append(a)
-        result.extend(section[:LIMITS[cat]])
-    return result
+        result.extend(selected)
+    return result, sorted(set(failures))
 
 def _classify(article):
     return article["category"]
@@ -496,7 +412,7 @@ def build_digest(pdf_bytes, report_date, progress=None):
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
         "article_count": len(articles),
-        "notice": "무료 OCR 및 핵심 문장 추출 방식입니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독 또는 문장 추출 실패 페이지: " + ", ".join(map(str, failures)) if failures else "") + "",
+        "notice": "기사 상단 제목·소제목만 OCR하여 정리했습니다. 본문은 분석하지 않으며 소제목이 없으면 제목만 표시합니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 제목 판독 또는 분야 확인 실패 페이지: " + ", ".join(map(str, failures)) if failures else "") + "",
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
