@@ -1850,12 +1850,35 @@ elif st.session_state.page == "summary":
                 key="labor_pdf_uploader",
             )
 
+            import hashlib
             if uploaded_labor_pdf is not None:
-                try:
-                    with st.spinner("스크랩 PDF에서 기사와 요약 내용을 정리하는 중..."):
+                labor_bytes = uploaded_labor_pdf.getvalue()
+                labor_key = (hashlib.sha256(labor_bytes).hexdigest(), labor_report_date.isoformat(), "ocr-v2")
+                if st.session_state.get("labor_cached_key") != labor_key:
+                    st.session_state.pop("labor_cached_digest", None)
+                    st.session_state.pop("labor_cached_key", None)
+                if st.button("기사 분석 및 요약 시작", key="labor_start_analysis",
+                             disabled=st.session_state.get("labor_cached_key") == labor_key):
+                    progress_bar = st.progress(0, text="PDF 분석 준비 중")
+                    def labor_progress(value, message):
+                        progress_bar.progress(float(value), text=message)
+                    try:
                         digest = labor_welfare_summary.build_digest(
-                            uploaded_labor_pdf.getvalue(), labor_report_date
+                            labor_bytes, labor_report_date, progress=labor_progress
                         )
+                        st.session_state["labor_cached_digest"] = digest
+                        st.session_state["labor_cached_key"] = labor_key
+                        progress_bar.progress(1.0, text="분석 완료")
+                    except Exception as exc:
+                        progress_bar.empty()
+                        st.error(f"PDF를 요약하는 중 오류가 발생했습니다: {exc}")
+                digest = st.session_state.get("labor_cached_digest")
+                if digest is not None:
+                    st.caption("현재 세션에 저장된 분석 결과입니다. 다운로드 시 OCR을 다시 실행하지 않습니다.")
+                    if st.button("분석 결과 지우기 / 다시 분석 준비", key="labor_clear_analysis"):
+                        st.session_state.pop("labor_cached_digest", None)
+                        st.session_state.pop("labor_cached_key", None)
+                        st.rerun()
                     if digest["article_count"] == 0:
                         st.warning(digest["notice"])
                     else:
@@ -1880,5 +1903,6 @@ elif st.session_state.page == "summary":
                                 mime="application/pdf",
                                 key="download_labor_summary_pdf",
                             )
-                except Exception as exc:
-                    st.error(f"PDF를 요약하는 중 오류가 발생했습니다: {exc}")
+            else:
+                st.session_state.pop("labor_cached_digest", None)
+                st.session_state.pop("labor_cached_key", None)
