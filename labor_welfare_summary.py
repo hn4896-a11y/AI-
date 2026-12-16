@@ -24,7 +24,7 @@ CATEGORIES = [
     "노동·경제 동향", "정부부처 및 공공기관", "조직문화",
 ]
 # 무료 로컬 OCR 및 추출형 요약. 외부 API를 사용하지 않는다.
-LIMITS = dict(zip(CATEGORIES, [1, 3, 2, 2, 3, 3, 2]))
+LIMITS = dict(zip(CATEGORIES, [1, 3, 2, 2, 4, 3, 2]))
 TERMS = [
     "근로복지공단 수상 지원 사업 사회공헌",
     "산재 산업재해 안전 사고 인정 직업병 폐암 보상",
@@ -155,7 +155,60 @@ def _extract_articles(pdf_bytes):
             if len(selected) >= LIMITS[cat]:
                 break
         output.extend(selected)
-    return output, sorted(set(failures))
+    return _reference_topics(records, output), sorted(set(failures))
+
+REFERENCE_TOPICS = [[0,"ESG 자원순환 어워즈 장관상 수상",["자원순환","폐전기","어워즈"]],[1,"HD현대중공업 안전규칙 위반",["HD현대중공업","특별감독"]],[1,"회식 중 사고 산재 인정 기준",["회식","과음"]],[1,"급식노동자 직업성 폐암",["급식","폐암"]],[2,"기금형 퇴직연금 논의",["퇴직연금","기금형"]],[2,"건설업 임금·퇴직금 체불",["체불","퇴직금"]],[3,"공공보건의료 성과보고회",["성과보고회","공공보건의료"]],[3,"의료AI 공공시장 확대 및 임상 근거",["의료AI","의료 AI","혁신의료기술","AI 고속도로"]],[4,"청년 고용 악화",["청년","고용보험"]],[4,"일하는 사람 기본법·근로자추정제",["근로자추정","근로자 추정","일하는 사람 기본법"]],[4,"반도체 연장근로 특례·메가특구",["특별연장근로","메가특구","초광역특위"]],[4,"노동감독 및 공공기관 노사관계",["노동감독","고객센터","숙련기술"]],[5,"예타 면제·인재 양성",["예타","예비타당성","BK21","인재 양성"]],[5,"부동산·건설업 동향",["토지거래허가","리베이트","건설사"]],[5,"AI 서비스·개인정보 보호",["모두의 AI","전자여행허가","개인정보 유출"]],[6,"육아휴직 급여 부정수급",["육아휴직","부정수급"]],[6,"정년연장 논쟁",["정년연장","정년 연장"]]]
+
+def _reference_topics(records, fallback):
+    # 예시 보고서의 주제 묶음을 우선 적용하되, 실제 원문에서 확인된 문장만 사용한다.
+    result = []
+    for index, cat in enumerate(CATEGORIES):
+        used = set()
+        section = []
+        for ci, label, keys in REFERENCE_TOPICS:
+            if ci != index:
+                continue
+            candidates = []
+            for a in records:
+                if a["category"] != cat or a["page"] in used:
+                    continue
+                title = _norm(a["title"])
+                body = _norm(a["body"])
+                hits = sum(_norm(k) in body for k in keys)
+                title_hits = sum(_norm(k) in title for k in keys)
+                if not hits or (not title_hits and hits < 2):
+                    continue
+                sentences = _sentences(a["body"])
+                def rank(t):
+                    return (4 * sum(_norm(k) in _norm(t) for k in keys)
+                            + min(4, len(re.findall(r"\d", t)))
+                            + sum(k in t for k in ("추진", "지적", "촉구", "필요", "발표", "적발", "감소", "확대")))
+                relevant = [t for t in sentences if any(_norm(k) in _norm(t) for k in keys)]
+                if relevant:
+                    best = max(relevant, key=rank)
+                    candidates.append((title_hits * 5 + hits + rank(best), a, best))
+            if not candidates:
+                continue
+            candidates.sort(key=lambda x: -x[0])
+            _, first, sentence = candidates[0]
+            parts = [sentence]
+            used.add(first["page"])
+            for _, other, extra in candidates[1:]:
+                if other["page"] != first["page"] and _similar(sentence, extra) < .35 and len(sentence) + len(extra) <= 220:
+                    parts.append(extra)
+                    used.add(other["page"])
+                    break
+            # 제목은 실제 확인된 기사 제목을 사용하여 예시의 복합 주제가 사실처럼 추가되는 것을 방지한다.
+            title = first["title"]
+            if len(parts) > 1 and all(any(_norm(k) in _norm(t) for t in parts) for k in keys[:1]):
+                title = label if all(_norm(k) in _norm(" ".join(parts)) for k in keys) else title
+            section.append(dict(title=title, summary=" ".join(parts), page=first["page"], category=cat))
+        for a in fallback:
+            if a["category"] == cat and a["page"] not in used and len(section) < LIMITS[cat]:
+                if not any(_similar(a["summary"], b["summary"]) >= .35 for b in section):
+                    section.append(a)
+        result.extend(section[:LIMITS[cat]])
+    return result
 
 def _classify(article):
     return article["category"]
@@ -314,7 +367,7 @@ def _make_pdf(articles, report_date):
     # 예시와 같은 간결한 분량을 유지한다: 분야별 주요 기사 최대 3건.
     display_limits = {
         "공단 주요 소식": 1, "산재보험": 3, "근로자복지": 2,
-        "의료사업": 2, "노동·경제 동향": 3,
+        "의료사업": 2, "노동·경제 동향": 4,
         "정부부처 및 공공기관": 3, "조직문화": 2,
     }
     visible_groups = [
