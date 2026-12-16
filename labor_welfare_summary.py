@@ -54,99 +54,179 @@ def _sentences(body):
             if 25 <= len(s.strip()) <= 240 and len(re.findall(r"[가-힣]", s)) >= 15
             and not re.search(r"무단전재|저작권|@[\w.]|기자\s*=", s)]
 
+# General topic families, not date-specific facts.
+TOPICS = [
+    [("공단 사회공헌·ESG", "자원순환 재활용 ESG 장관상 사회공헌"), ("공단 주요 사업", "근로복지공단 지원 서비스")],
+    [("사업장 안전관리", "안전규칙 특별감독 산업안전 사망 중대재해"), ("회식 중 사고 산재 인정", "회식 만취 과음"), ("직업성 질환", "폐암 직업병 급식 직업성")],
+    [("퇴직연금 제도", "퇴직연금 기금형"), ("임금·퇴직금 체불", "체불")],
+    [("공공보건의료", "공공보건의료 성과보고회 필수의료"), ("의료AI 도입 및 임상 근거", "의료AI 의료인공지능 혁신의료기술")],
+    [("청년 고용", "청년 고용보험 채용"), ("노동권 및 근로자 보호", "근로자추정 기본법"), ("산업 특례 및 입법", "반도체 연장근로 초광역특위 메가특구"), ("노동감독 및 노사관계", "노동감독 고객센터 숙련기술 노사관계")],
+    [("재정·인재 양성", "예타 예비타당성 인재양성 석박사"), ("부동산·건설업 동향", "토허제 토지거래 건설사 담합"), ("AI 서비스·개인정보 보호", "모두의AI 개인정보 정보유출 해킹")],
+    [("육아휴직 제도", "육아휴직 부정수급"), ("정년연장 논쟁", "정년연장")]
+]
+
+def _toc(reader):
+    # Printed page numbers are mapped to actual PDF indices using page footers.
+    entries = {}
+    for i in range(1, min(5, len(reader.pages))):
+        raw = reader.pages[i].extract_text() or ""
+        if re.fullmatch(r"\s*-\s*\d+\s*-\s*", raw):
+            break
+        cat = None
+        for line in raw.splitlines():
+            line = line.strip()
+            if "인사동정" in _norm(line):
+                cat = None
+                continue
+            found = _category(line)
+            if found:
+                cat = found
+            if "자원순환" in line and "어워즈" in line:
+                cat = CATEGORIES[0]
+            m = re.search(r"(.+?)\s+(\d{1,3})\s*$", line)
+            if m and cat:
+                title = re.sub(r"^.*?온라인\s+", "", m[1]).strip()
+                if len(_norm(title)) >= 8:
+                    entries.setdefault(int(m[2]), (cat, title))
+    return entries
+
 def _extract_articles(pdf_bytes, progress=None):
     import os
     import time
+    from collections import Counter
     import pypdfium2 as pdfium
     import pytesseract
+    from PIL import Image
     from pytesseract import Output
     os.environ["OMP_THREAD_LIMIT"] = "1"
+    reader = PdfReader(BytesIO(pdf_bytes))
+    toc = _toc(reader)
+    mapping = {}
+    for idx, page in enumerate(reader.pages):
+        raw = (page.extract_text() or "").strip()
+        m = re.fullmatch(r"-\s*(\d+)\s*-", raw)
+        if m:
+            mapping[int(m[1])] = idx
+    if not mapping:
+        raise ValueError("스크랩 인쇄 쪽 번호를 확인할 수 없습니다. 목차와 쪽 번호가 있는 PDF를 사용해 주세요.")
+    # Ignore garbled TOC page numbers and infer categories from page headers
+    # when the text layer has interleaved columns.
     doc = pdfium.PdfDocument(pdf_bytes)
     records, failures = [], []
     active = None
+    def ocr(im):
+        data = pytesseract.image_to_data(im, lang="kor+eng", config="--psm 11", output_type=Output.DICT, timeout=35)
+        groups = {}
+        for i, word in enumerate(data["text"]):
+            if not word.strip() or float(data["conf"][i]) < 25:
+                continue
+            key = tuple(data[k][i] for k in ("block_num","par_num","line_num"))
+            groups.setdefault(key, []).append((data["left"][i],data["top"][i],data["height"][i],word))
+        return sorted((min(x[1] for x in g), max(x[2] for x in g), " ".join(x[3] for x in sorted(g))) for g in groups.values())
     try:
-        for idx in range(1, len(doc)):
+        for n, (printed, idx) in enumerate(sorted(mapping.items())):
             if progress:
-                progress(idx / max(1, len(doc)) * .9, f"PDF {idx+1}/{len(doc)}쪽 제목·소제목 확인 중")
+                progress(n / max(1,len(mapping)) * .9, f"스크랩 {printed}쪽 제목 위치 확인 중")
             page = doc[idx]
             try:
-                # Only render upper 40% of the page, never OCR the full article.
-                w, h = page.get_size()
-                bitmap = page.render(scale=2.2, crop=(0, h*.60, 0, 0), grayscale=True)
+                # Low resolution geometry only: no OCR of the whole page.
+                bitmap = page.render(scale=1, grayscale=True)
                 try:
-                    im = bitmap.to_pil()
+                    im = bitmap.to_pil().convert("L")
                     try:
-                        data = pytesseract.image_to_data(im, lang="kor+eng", config="--psm 11", output_type=Output.DICT, timeout=45)
+                        w,h = im.size
+                        # Locate horizontal ink bands, ignoring the fixed report header/footer.
+                        bands = []
+                        start = None
+                        for y in range(int(h*.055), int(h*.90)):
+                            row = im.crop((int(w*.06),y,int(w*.94),y+1))
+                            dark = sum(row.histogram()[:155])
+                            row.close()
+                            if dark >= max(3,w*.009):
+                                if start is None: start = y
+                            elif start is not None:
+                                if y-start >= 3: bands.append((start,y))
+                                start = None
+                        if start is not None: bands.append((start,int(h*.90)))
+                        if not bands: continue
+                        # A headline is usually taller than ordinary body rows.
+                        heights = sorted(b-a for a,b in bands)
+                        median = heights[len(heights)//2]
+                        candidates = [(a,b) for a,b in bands if b-a >= max(7,median*1.35)]
+                        if not candidates: continue
+                        top,end = candidates[0]
+                        # Skip continuation pages without a display headline.
+                        if printed not in toc and end-top < max(9,median*1.6): continue
+                        bottom = min(int(h*.92), end+max(28,(end-top)*5))
                     finally:
                         im.close()
                 finally:
                     bitmap.close()
-                groups = {}
-                for i, word in enumerate(data["text"]):
-                    if not word.strip() or float(data["conf"][i]) < 25:
-                        continue
-                    key = tuple(data[k][i] for k in ("block_num","par_num","line_num"))
-                    g = groups.setdefault(key, [])
-                    g.append((data["left"][i], data["top"][i], data["height"][i], word))
-                lines = []
-                for g in groups.values():
-                    g.sort()
-                    txt = " ".join(x[3] for x in g)
-                    lines.append((min(x[1] for x in g), max(x[2] for x in g), txt))
-                lines.sort()
-                header = " ".join(t for _,_,t in lines[:5])
-                if "목차" in header:
-                    continue
-                if "인사동정" in _norm(header):
-                    active = None
-                    continue
-                active = _category(header) or active
-                if not active:
-                    failures.append(idx+1)
-                    continue
-                candidates = [(y,h,t) for y,h,t in lines if len(re.findall(r"[가-힣]",t)) >= 5
-                              and not _category(t) and not re.search(r"뉴스\s*스크랩|20\d{2}\s*[./년-]|기자\s*=|무단전재",t)
-                              and not t.endswith(("다.", "다．"))]
-                if not candidates:
-                    failures.append(idx+1)
-                    continue
-                # Large type identifies headline; smaller nearby display type identifies decks.
-                sizes = sorted(h for _,h,_ in candidates)
-                baseline = sizes[len(sizes)//2]
-                y, size, title = max(candidates, key=lambda x: (x[1], -x[0]))
-                if size < baseline * 1.18:
-                    failures.append(idx+1)
-                    continue
-                title_lines = [t for yy,hh,t in candidates if abs(yy-y) <= size*1.8 and hh >= size*.80]
-                title = " ".join(title_lines)
-                decks = [t for yy,hh,t in candidates if y+size*.7 < yy <= y+size*5
-                         and hh >= max(baseline*1.12,size*.43) and hh < size*.8
-                         and t not in title_lines]
-                summary = " · ".join(dict.fromkeys(decks[:3])) or title
-                records.append(dict(title=title, summary=summary, page=idx+1, category=active))
+                pw,ph = page.get_size()
+                def region(y0,y1,scale):
+                    bm = page.render(scale=scale,crop=(0,ph*(1-y1/h),0,ph*y0/h),grayscale=True)
+                    try:
+                        img = bm.to_pil()
+                        try: return ocr(img)
+                        finally: img.close()
+                    finally: bm.close()
+                header = " ".join(t for _,_,t in region(0,int(h*.055),2))
+                if "인사동정" in _norm(header): break
+                cat = _category(header)
+                if "자원순환" in _norm(header) or "어워즈" in _norm(header): cat = CATEGORIES[0]
+                active = cat or active or (toc.get(printed) or (None,))[0]
+                if not active: continue
+                lines = region(max(0,top-3),bottom,2.5)
+                lines = [(y,z,t) for y,z,t in lines if len(_norm(t))>=5 and not re.search(r"기자\s*=|무단전재|20\d{2}\s*년",t)]
+                if not lines:
+                    failures.append(idx+1); continue
+                y,size,title = max(lines,key=lambda x:x[1])
+                titles = [t for yy,hh,t in lines if abs(yy-y)<=size*1.7 and hh>=size*.82]
+                title = " ".join(titles)
+                decks = [t for yy,hh,t in lines if y+size*.8<yy<=y+size*5 and size*.52<=hh<size*.82 and not t.endswith("다.")]
+                if len(_norm(title))<8: continue
+                records.append(dict(title=title,summary=" · ".join(dict.fromkeys(decks[:3])),page=idx+1,category=active,printed=printed))
             except Exception:
                 failures.append(idx+1)
             finally:
                 page.close()
-                time.sleep(.15)
+                time.sleep(.12)
     finally:
         doc.close()
-    if progress:
-        progress(.92, "제목·소제목 기준 핵심 기사 선별 중")
+    if progress: progress(.92,"공단 업무 관련성 및 유사 주제 통합 중")
     result = []
-    for cat, terms in zip(CATEGORIES, TERMS):
-        def score(a):
-            t = a["title"] + " " + a["summary"]
-            return sum(3 for k in terms.split() if k in t) + min(4,len(re.findall(r"\d+",t)))
-        selected = []
-        for a in sorted((x for x in records if x["category"] == cat), key=score, reverse=True):
-            if any(_similar(a["title"], b["title"]) >= .35 for b in selected):
-                continue
-            selected.append(a)
-            if len(selected) >= LIMITS[cat]:
-                break
-        result.extend(selected)
-    return result, sorted(set(failures))
+    for ci,cat in enumerate(CATEGORIES):
+        groups = {}
+        for a in records:
+            if a["category"] != cat: continue
+            source = a["title"]+" "+a["summary"]
+            norm = _norm(source)
+            matches = [(sum(len(k) for k in keys.split() if _norm(k) in norm),label) for label,keys in TOPICS[ci]]
+            weight,label = max(matches,default=(0,""))
+            relevance = sum(2 for k in TERMS[ci].split() if _norm(k) in norm)
+            if not weight and not relevance and ci in (4,5): continue
+            label = label if weight else a["title"]
+            groups.setdefault(label,[]).append((weight+relevance,a))
+        ranked = []
+        for label,items in groups.items():
+            items.sort(key=lambda x:(-x[0],x[1]["page"]))
+            chosen = []
+            for score,a in items:
+                if any(_similar(a["title"],old["title"])>.45 for old in chosen): continue
+                chosen.append(a)
+                if len(chosen)>=3: break
+            parts = []
+            for a in chosen:
+                for t in [a["title"]]+a["summary"].split(" · "):
+                    t = t.strip(" …·")
+                    if t and not any(_similar(t,p)>.55 or _norm(t) in _norm(p) for p in parts):
+                        parts.append(t)
+            # Extractive report wording: no facts or causal claims invented.
+            summary = "; ".join(parts[:5])
+            ranked.append((max(x[0] for x in items),dict(title=label,summary=summary,page=min(a["page"] for a in chosen),category=cat)))
+        ranked.sort(key=lambda x:(-x[0],x[1]["page"]))
+        result.extend(a for _,a in sorted(ranked[:LIMITS[cat]],key=lambda x:x[1]["page"]))
+    return result,sorted(set(failures))
 
 def _classify(article):
     return article["category"]
@@ -381,7 +461,7 @@ def build_digest(pdf_bytes, report_date, progress=None):
     if not articles:
         return {
             "article_count": 0,
-            "notice": "읽을 수 있는 기사 본문을 찾지 못했습니다. 스캔 PDF는 OCR 처리된 PDF인지 확인해 주세요.",
+            "notice": "읽을 수 있는 기사 제목을 찾지 못했습니다. 스캔 PDF는 OCR 처리된 PDF인지 확인해 주세요.",
             "preview_html": "",
             "xlsx": None,
             "pdf": None,
@@ -412,7 +492,7 @@ def build_digest(pdf_bytes, report_date, progress=None):
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
         "article_count": len(articles),
-        "notice": "기사 상단 제목·소제목만 OCR하여 정리했습니다. 본문은 분석하지 않으며 소제목이 없으면 제목만 표시합니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 제목 판독 또는 분야 확인 실패 페이지: " + ", ".join(map(str, failures)) if failures else "") + "",
+        "notice": "목차와 지면 배치를 참고하여 제목·소제목 후보 영역만 OCR하고 주제별로 통합했습니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 제목 판독 또는 분야 확인 실패 페이지: " + ", ".join(map(str, failures)) if failures else "") + "",
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
