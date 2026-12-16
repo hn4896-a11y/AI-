@@ -6,6 +6,8 @@ import re
 import html
 
 from pypdf import PdfReader
+from difflib import SequenceMatcher
+import unicodedata
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -66,13 +68,17 @@ TOPICS = [
 ]
 
 def _clean_headline(t):
+    t = unicodedata.normalize("NFC", t)
     t = re.sub(r"\s+", " ", t).strip()
     # Repair known domain vocabulary without guessing names or numbers.
-    vocab = "근로복지공단 폐전자제품 온실가스 산업안전보건법 안전규칙 특별감독 산재승인 급식노동자 퇴직연금 국민연금 임금체불 공공보건의료 성과보고회 혁신의료기술 임상연구 고용보험 근로자추정제 특별연장근로 노동감독 토지거래허가구역 개인정보 육아휴직 부정수급 정년연장".split()
+    vocab = "근로복지공단 폐전자제품 온실가스 산업안전보건법 안전규칙 특별감독 산재승인 급식노동자 퇴직연금 국민연금 임금체불 공공보건의료 성과보고회 혁신의료기술 임상연구 고용보험 근로자추정제 특별연장근로 노동감독 토지거래허가구역 개인정보 육아휴직 부정수급 정년연장 기후에너지환경부 자원순환 재활용 감축 근로자 노동자 가입자 감소세 선택권 확대 건설사 중견건설사 공공의료 발전방향 임상근거 산업재해 회식 만취 계단 특별연장근로 반도체 예비타당성조사 인재양성 정보유출 육아휴직급여 청년고용 안전관리 HD현대중공업".split()
     for word in vocab:
         t = re.sub(r"\s*".join(map(re.escape,word)),word,t)
     t = re.sub(r"(\d)\s+(톤|건|명|억|조|개월|만|원|곳|년|%)",r"\1\2",t)
-    return t.strip(" ·…")
+    t = re.sub(r"(\d+(?:[.,]\d+)?)\s*(만|억|조)\s*(명|원|톤)",r"\1\2 \3",t)
+    t = re.sub(r"(\d+(?:[.,]\d+)?)\s*(명|건|곳|개월|톤|원)",r"\1\2",t)
+    t = re.sub(r"(?<=[가-힣])\s+([은는이가을를의에와과도만])(?=\s|$|[,.])",r"\1",t)
+    return t.strip(" ·")
 
 def _valid_deck(t):
     if not 10 <= len(t) <= 110 or re.search(r"[A-Za-z]{3,}|[\[\]@=]|기자|기고|무단전재",t):
@@ -86,33 +92,75 @@ def _report_phrase(t):
     t = re.sub(r"[“”\"‘’]", "", t)
     t = re.sub(r"(?:…|\.{2,})", ", ", t)
     t = re.sub(r"했다[.]?$","함",t)
-    t = re.sub(r"한다[.]?$","추진" ,t) if t.endswith("추진한다") else t
+    t = re.sub(r"추진한다[.]?$","추진",t)
     t = re.sub(r"줄었다[.]?$","감소",t)
     t = re.sub(r"늘었다[.]?$","증가",t)
     return t.rstrip(" .") + "."
 
 def _toc(reader):
-    # Printed page numbers are mapped to actual PDF indices using page footers.
     entries = {}
-    cat = None
-    for i in range(1, min(5, len(reader.pages))):
-        raw = reader.pages[i].extract_text() or ""
-        if re.fullmatch(r"\s*-\s*\d+\s*-\s*", raw):
+    # Read only the contents pages; isolate columns using PDF text coordinates.
+    for i in range(1,min(6,len(reader.pages))):
+        page = reader.pages[i]
+        raw = page.extract_text() or ""
+        if re.fullmatch(r"\s*-\s*\d+\s*-\s*",raw):
             break
-        for line in raw.splitlines():
-            line = line.strip()
-            if "인사동정" in _norm(line):
-                cat = None
-                continue
-            found = _category(line)
-            if found:
-                cat = found
-            m = re.search(r"(.+?)\s+(\d{1,3})\s*$", line)
-            if m and cat:
-                title = re.sub(r"^.*?온라인\s+", "", m[1]).strip()
-                if len(_norm(title)) >= 8:
-                    entries.setdefault(int(m[2]), (cat, title))
+        chunks = []
+        def visitor(t, cm, tm, font, size):
+            if t.strip():
+                x = tm[4]*cm[0]+tm[5]*cm[2]+cm[4]
+                y = tm[4]*cm[1]+tm[5]*cm[3]+cm[5]
+                chunks.append((x,y,t.strip()))
+        page.extract_text(visitor_text=visitor)
+        width = float(page.mediabox.width)
+        streams = []
+        for side in (0,1):
+            rows = {}
+            for x,y,t in chunks:
+                if int(x>=width*.5)!=side: continue
+                key = next((k for k in rows if abs(k-y)<2),y)
+                rows.setdefault(key,[]).append((x,t))
+            streams.append("\n".join(" ".join(t for x,t in sorted(rows[y])) for y in sorted(rows,reverse=True)))
+        # Separate page text is also useful when the PDF contains an overlay.
+        streams.append(raw)
+        for stream in streams:
+            cat = None
+            previous = 0
+            for line in stream.splitlines():
+                line = line.strip()
+                if "인사동정" in _norm(line):
+                    cat = None
+                    continue
+                found = _category(line)
+                if found and len(_norm(line)) < len(_norm(found))+5:
+                    cat = found
+                    continue
+                if "자원순환" in _norm(line) and "어워즈" in _norm(line) and not re.search(r"\d+$",line):
+                    cat = CATEGORIES[0]
+                m = re.search(r"(.+?)\s+(\d{1,3})\s*$",line)
+                if not m or not cat: continue
+                p = int(m[2])
+                if not previous < p < len(reader.pages): continue
+                title = re.sub(r"^.*?온라인\s+","",m[1]).strip()
+                if len(_norm(title)) < 8: continue
+                previous = p
+                # Prefer coordinate-separated entries over interleaved text.
+                entries.setdefault(p,(cat,title))
     return entries
+
+def _headline_ok(t):
+    return (len(_norm(t))>=8 and not re.search(r"[\[\]@=�]|기자\s*=|무단전재",t)
+            and not re.search(r"\b(?!ESG\b|ISO\b|AI\b|HD\b|R&D\b)[A-Za-z]{3,}\b",t)
+            and len(re.findall(r"(?<![가-힣])[가-힣](?![가-힣])",t))<=3
+            and not t.endswith(("…","...","의","을","를","에서","으로","및")))
+
+def _choose_title(toc_title, image_title):
+    a,b = _clean_headline(toc_title),_clean_headline(image_title)
+    if _headline_ok(b):
+        ratio = SequenceMatcher(None,_norm(a),_norm(b)).ratio()
+        if not _headline_ok(a) or ratio>=.45:
+            return b if not _headline_ok(a) or len(b)>len(a)+4 else a
+    return a if _headline_ok(a) else ""
 
 def _extract_articles(pdf_bytes, progress=None):
     import os
@@ -142,7 +190,7 @@ def _extract_articles(pdf_bytes, progress=None):
         data = pytesseract.image_to_data(im, lang="kor+eng", config="--psm 11", output_type=Output.DICT, timeout=35)
         groups = {}
         for i, word in enumerate(data["text"]):
-            if not word.strip() or float(data["conf"][i]) < 55:
+            if not word.strip() or float(data["conf"][i]) < 35:
                 continue
             key = tuple(data[k][i] for k in ("block_num","par_num","line_num"))
             groups.setdefault(key, []).append((data["left"][i],data["top"][i],data["height"][i],word))
@@ -181,10 +229,10 @@ def _extract_articles(pdf_bytes, progress=None):
                         median = heights[len(heights)//2]
                         candidates = [(a,b) for a,b in bands if b-a >= max(7,median*1.35)]
                         if not candidates: continue
-                        top,end = candidates[0]
+                        top,end = max(candidates, key=lambda band: (band[1]-band[0],-band[0]))
                         # Skip continuation pages without a display headline.
                         if printed not in toc and end-top < max(9,median*1.6): continue
-                        bottom = min(int(h*.92), end+max(28,(end-top)*5))
+                        bottom = min(int(h*.92), end+max(35,(end-top)*4))
                     finally:
                         im.close()
                 finally:
@@ -203,16 +251,16 @@ def _extract_articles(pdf_bytes, progress=None):
                 if "자원순환" in _norm(header) or "어워즈" in _norm(header): cat = CATEGORIES[0]
                 active = toc[printed][0]
                 if not active: continue
-                lines = region(max(0,top-3),bottom,2.5)
+                lines = region(max(0,top-5),bottom,3.5)
                 lines = [(y,z,t) for y,z,t in lines if len(_norm(t))>=5 and not re.search(r"기자\s*=|무단전재|20\d{2}\s*년",t)]
                 if not lines:
                     failures.append(idx+1); continue
                 y,size,title = max(lines,key=lambda x:x[1])
                 titles = [t for yy,hh,t in lines if abs(yy-y)<=size*1.7 and hh>=size*.82]
-                title = _clean_headline(toc[printed][1])
+                title = _choose_title(toc[printed][1], " ".join(titles))
                 decks = [t for yy,hh,t in lines if y+size*.8<yy<=y+size*5 and size*.52<=hh<size*.82 and not t.endswith("다.")]
                 if len(_norm(title))<8: continue
-                records.append(dict(title=title,summary=" · ".join(t for t in dict.fromkeys(_clean_headline(d) for d in decks[:3]) if _valid_deck(t)),page=idx+1,category=active,printed=printed))
+                records.append(dict(title=title,summary=" · ".join(t for t in dict.fromkeys(_clean_headline(d) for d in decks[:3]) if _valid_deck(t) and _headline_ok(t)),page=idx+1,category=active,printed=printed))
             except Exception:
                 failures.append(idx+1)
             finally:
@@ -224,7 +272,8 @@ def _extract_articles(pdf_bytes, progress=None):
     for printed, idx in targets:
         if printed not in seen:
             cat, title = toc[printed]
-            records.append(dict(title=_clean_headline(title), summary="", page=idx+1, category=cat, printed=printed))
+            if _headline_ok(_clean_headline(title)):
+                records.append(dict(title=_clean_headline(title), summary="", page=idx+1, category=cat, printed=printed))
             failures.append(idx+1)
     if progress: progress(.92,"공단 업무 관련성 및 유사 주제 통합 중")
     result = []
@@ -255,6 +304,9 @@ def _extract_articles(pdf_bytes, progress=None):
                     if t and not any(_similar(t,p)>.55 or _norm(t) in _norm(p) for p in parts):
                         parts.append(t)
             # Extractive report wording: no facts or causal claims invented.
+            # Prefer complete factual phrases and avoid repeating the topic label.
+            parts = [t for t in parts if _headline_ok(t)]
+            if not parts: continue
             summary = " ".join(_report_phrase(t) for t in parts[:3])
             ranked.append((max(x[0] for x in items),dict(title=label,summary=summary,page=min(a["page"] for a in chosen),category=cat)))
         ranked.sort(key=lambda x:(-x[0],x[1]["page"]))
