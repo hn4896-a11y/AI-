@@ -54,7 +54,11 @@ def _sentences(body):
             if 25 <= len(s.strip()) <= 240 and len(re.findall(r"[가-힣]", s)) >= 15
             and not re.search(r"무단전재|저작권|@[\w.]|기자\s*=", s)]
 
-def _extract_articles(pdf_bytes):
+def _extract_articles(pdf_bytes, progress=None):
+    import os
+    import time
+    # Tesseract subprocess inherits this limit; avoid multi-core CPU bursts.
+    os.environ['OMP_THREAD_LIMIT'] = '1'
     import pypdfium2 as pdfium
     import pytesseract
     from PIL import ImageOps
@@ -67,6 +71,8 @@ def _extract_articles(pdf_bytes):
     active = None
     try:
         for idx, page in enumerate(reader.pages):
+            if progress:
+                progress(idx / max(1, len(reader.pages)) * 0.9, f'PDF {idx+1}/{len(reader.pages)}쪽 분석 중')
             raw = page.extract_text() or ""
             if idx == 0:
                 continue
@@ -74,12 +80,26 @@ def _extract_articles(pdf_bytes):
             if len(re.findall(r"[가-힣]", raw)) < 120:
                 try:
                     p = doc[idx]
-                    bitmap = p.render(scale=3)
-                    im = ImageOps.grayscale(bitmap.to_pil())
-                    raw = pytesseract.image_to_string(im, lang="kor+eng", config="--psm 3", timeout=90)
-                    im.close()
-                    bitmap.close()
-                    p.close()
+                    try:
+                        def recognize(scale):
+                            bitmap = p.render(scale=scale, grayscale=True)
+                            try:
+                                im = ImageOps.grayscale(bitmap.to_pil())
+                                try:
+                                    return pytesseract.image_to_string(im, lang="kor+eng", config="--psm 3", timeout=90)
+                                finally:
+                                    im.close()
+                            finally:
+                                bitmap.close()
+                        raw = recognize(2.0)
+                        # Retry only sparse/poorly recognized pages at original resolution.
+                        if len(re.findall(r"[가-힣]", raw)) < 120 or raw.count("�") > 5:
+                            retry = recognize(3.0)
+                            if len(re.findall(r"[가-힣]", retry)) > len(re.findall(r"[가-힣]", raw)):
+                                raw = retry
+                    finally:
+                        p.close()
+                        time.sleep(0.25)
                 except Exception:
                     failures.append(idx + 1)
                     continue
@@ -122,6 +142,8 @@ def _extract_articles(pdf_bytes):
                 current["body"] += " " + " ".join(clean)
     finally:
         doc.close()
+    if progress:
+        progress(0.92, '분야별 핵심 기사 선별 및 통합 중')
     output = []
     for cat, terms in zip(CATEGORIES, TERMS):
         keywords = terms.split()
@@ -436,8 +458,8 @@ def _make_pdf(articles, report_date):
     pdf.save()
     return out.getvalue()
 
-def build_digest(pdf_bytes, report_date):
-    articles, failures = _extract_articles(pdf_bytes)
+def build_digest(pdf_bytes, report_date, progress=None):
+    articles, failures = _extract_articles(pdf_bytes, progress)
     for article in articles:
         article["category"] = _classify(article)
     if not articles:
@@ -463,6 +485,8 @@ def build_digest(pdf_bytes, report_date):
                 f"<span style='color:#718096'>(PDF {article['page']}쪽)</span></li>"
             )
         preview_parts.append("</ul>")
+    if progress:
+        progress(0.97, '엑셀 및 PDF 결과물 생성 중')
     xlsx_data = _make_xlsx(articles, report_date)
     pdf_data = None
     pdf_error = ""
