@@ -55,7 +55,7 @@ TOPICS = [
     [("ESG 자원순환·사회공헌", "자원순환 재활용 ESG 장관상 사회공헌"), ("공단 주요 사업", "근로복지공단 지원 서비스")],
     [("사업장 안전규칙 위반·감독", "안전규칙 특별감독 산업안전 사망 중대재해"), ("회식 중 사고의 산재 인정 기준", "회식 만취 과음"), ("직업성 질환", "폐암 직업병 급식 직업성")],
     [("퇴직연금 제도 논의", "퇴직연금 기금형"), ("임금·퇴직금 체불", "체불")],
-    [("공공보건의료", "공공보건의료 성과보고회 필수의료"), ("의료AI 도입 및 임상 근거", "의료AI 의료인공지능 혁신의료기술")],
+    [("공공보건의료", "공공보건의료 성과보고회 필수의료"), ("의료 AI 도입 및 임상 근거", "의료AI 의료인공지능 혁신의료기술")],
     [("청년 고용", "청년 고용보험 채용"), ("노동권 및 근로자 보호", "근로자추정 기본법"), ("산업 특례 및 입법", "반도체 연장근로 초광역특위 메가특구"), ("노동감독 및 노사관계", "노동감독 고객센터 숙련기술 노사관계")],
     [("재정·인재 양성", "예타 예비타당성 인재양성 석박사"), ("부동산·건설업 동향", "토허제 토지거래 건설사 담합"), ("AI 서비스·개인정보 보호", "모두의AI 개인정보 정보유출 해킹")],
     [("육아휴직 급여·제도 관리", "육아휴직 부정수급"), ("정년연장 논쟁", "정년연장")]
@@ -64,8 +64,15 @@ TOPICS = [
 def _clean_headline(t):
     t = unicodedata.normalize("NFC", t)
     t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"(?<=\d년)\s+부터|(?<=\d월)\s+까지",lambda m:m[0].strip(),t)
+    t = re.sub(r"\s*[.]*…[.]*\s*", "…", t)
+    t = re.sub(r"(?<=[가-힣])\s+야$", "야", t)
+    t = re.sub(r"부작용\s*막을\s*대책", "부작용 막을 대책",t)
+    t = re.sub(r"새\s*판\s*짜야", "재편 짜야",t)
+    t = re.sub(r"차\s+이\?", "차이?",t)
+    t = re.sub(r"(?<=\d)\s*~\s*(?=\d)", "~", t)
     # Repair known domain vocabulary without guessing names or numbers.
-    vocab = "근로복지공단 폐전자제품 폐전기 전자제품 초록우산 장관상 수상 어워즈 수익금 기부 실형 선택권 논의 임금 재활용해 온실가스 산업안전보건법 안전규칙 특별감독 급식노동자 퇴직연금 국민연금 임금체불 공공보건의료 성과보고회 혁신의료기술 임상연구 고용보험 근로자추정제 특별연장근로 노동감독 토지거래허가구역 개인정보 육아휴직 부정수급 정년연장 기후에너지환경부 자원순환 재활용 감축 근로자 노동자 가입자 감소세 선택권 확대 건설사 중견건설사 공공의료 발전방향 산업재해 회식 만취 계단 특별연장근로 반도체 예비타당성조사 인재양성 정보유출 육아휴직급여 안전관리 HD현대중공업".split()
+    vocab = "폐암 직업성 국민 넓혀야 도입해야 특례인가 사정권 노무관리 짜야 생명인데 근로복지공단 폐전자제품 폐전기 전자제품 초록우산 장관상 수상 어워즈 수익금 기부 실형 선택권 논의 임금 재활용해 온실가스 산업안전보건법 안전규칙 특별감독 급식노동자 퇴직연금 국민연금 임금체불 공공보건의료 성과보고회 혁신의료기술 임상연구 고용보험 근로자추정제 특별연장근로 노동감독 토지거래허가구역 개인정보 육아휴직 부정수급 정년연장 기후에너지환경부 자원순환 재활용 감축 근로자 노동자 가입자 감소세 선택권 확대 건설사 중견건설사 공공의료 발전방향 산업재해 회식 만취 계단 특별연장근로 반도체 예비타당성조사 인재양성 정보유출 육아휴직급여 안전관리 HD현대중공업".split()
     for word in vocab:
         t = re.sub(r"\s*".join(map(re.escape,word)),word,t)
     t = re.sub(r"(\d)\s+(톤|건|명|억|조|개월|만|원|곳|년|%)",r"\1\2",t)
@@ -101,7 +108,7 @@ def _valid_deck(t):
 def _report_phrase(t):
     t = _tidy(t)
     t = re.sub(r"[“”\"‘’']", "", t)
-    t = re.sub(r"\s*(?:…|\.{2,}|,)(?!\d)\s*", ", ", t)
+    t = re.sub(r"\s*(?:…|\.{2,}|,(?!\d))\s*", ", ", t)
     t = re.sub(r"\s+", " ", t).strip(" ,.")
     t = re.sub(r"(?:그 뒤엔, |무려 )", "", t)
     t = re.sub(r"(\d+(?:[.,]\d+)?)(억|조)(?= 체불| 투입|,|$)", r"\1\2 원", t)
@@ -126,12 +133,17 @@ def _report_phrase(t):
     t = re.sub(r"지난 (\d+년)치 맞먹어",r"지난 \1간의 규모와 비슷한 수준",t)
     t = t.replace("전역-경기", "전역과 경기").replace("담합-리베이트","담합·리베이트")
     t = re.sub(r"^(.+?)은 특혜가 아니라 생존의 문제다$",r"\1을 생존의 문제로 봐야 한다는 의견",t)
-    t = re.sub(r"^(.+?)간의 규모와 비슷한 수준$",r"\1간과 비슷한 규모",t)
+    t = re.sub(r"지난 (\d+년)간의 규모와 비슷한 수준$",r"지난 \1간의 합계와 비슷한 규모",t)
     t = re.sub(r"^(.+?) 사용 증가로 임상 근거 확보 필요성 부각$",r"\1 사용 증가, 임상 근거 확보 과제",t)
+    t = re.sub(r"^(혁신의료기술) (\d+건) 중 임상연구 진행 (\d+건)$",r"\1 \2 중 \3에서 임상연구 진행",t)
+    t = re.sub(r"^(\d+인 미만 사업장) 노동감독 대상에 포함", r"\1도 노동감독 대상에 포함", t)
+    t = re.sub(r"^(\d+년)을 싸운 (.+?) 문제에 대한 (.+?)의 대응 촉구$",r"\1간 이어진 \2 문제에 \3의 대응 촉구",t)
+    t = re.sub(r"^(.+?)의 실효성에 의문 제기, (.+?) 도입 요구$",r"\1의 실효성 논란, \2 도입 요구",t)
+    t = re.sub(r"(\d+)개월째 감소세로 역대 최장 기록",r"\1개월 연속 감소로 역대 최장 기록",t)
     return t if t.endswith(("?", "!")) else t+"."
 
 
-def _toc(reader):
+def _toc(reader, headings=None):
     # Scraps are exported in reading order. Never split a row at a numeric
     # column boundary: an amount in the headline can resemble a page number.
     entries = {}
@@ -151,6 +163,8 @@ def _toc(reader):
                 continue
             if not entries and re.search(r"장관상|어워즈|공단.*소식", line) and not re.search(r"\d+$", line):
                 cat = CATEGORIES[0]
+                if headings is not None:
+                    headings.append(line)
                 continue
             if not cat or len(_norm(line)) < 7:
                 continue
@@ -179,27 +193,55 @@ def _complete(t):
             and len(re.findall(r"(?<![가-힣])[가-힣](?![가-힣])", t)) < 4)
 
 
-def _choose_title(toc, image):
+def _reliable(text, source=""):
+    # Trust Latin tokens only when corroborated by the PDF text or a known term.
+    if re.search(r"[|=�@【】]|[ㄱ-ㅎㅏ-ㅣ]|[가-힣]\s*[.]{2,}$",text):
+        return False
+    allowed = {"ESG","AI","IT","ICT","R&D","ISO","HD","CEO","KOSPI","KOSDAQ","ILO","OECD","GDP"}
+    allowed.update(re.findall(r"[A-Za-z&]+", source))
+    return all(w in allowed for w in re.findall(r"[A-Za-z][A-Za-z&]*", text))
+
+
+def _anchored_title(toc, image):
+    """Use the text layer as the anchor, never copy an unaligned OCR prefix."""
     a, b = _tidy(toc), _tidy(image)
     if _complete(a):
         return a
-    # Reuse reliable word boundaries from the TOC up to the last shared span.
     prefix = a.rstrip(" .…")
     key = _norm(prefix)
     positions = [i for i,c in enumerate(b) if _norm(c)]
     match = SequenceMatcher(None, key, _norm(b), autojunk=False)
-    blocks = [m for m in match.get_matching_blocks() if m.size >= 2]
-    if blocks and sum(m.size for m in blocks) >= .60*len(key):
+    blocks = [m for m in match.get_matching_blocks() if m.size>=2]
+    if blocks and sum(m.size for m in blocks)>=.58*len(key):
         i,j,n = blocks[-1]
-        if i+n == len(key):
-            b = prefix + b[positions[j+n-1]+1:]
-        if _complete(b) and len(_norm(b)) > len(key):
-            return b
-    # A clipped TOC entry may still contain a complete independent clause.
-    first = re.split(r"…|\.{3}", a)[0].strip()
-    if _complete(first) and re.search(r"(?:감소|증가|수상|사망|확대|출시|적발|발표|체결|유출|승인|개최|지원)$", first):
-        return first
+        if i+n==len(key):
+            tail = b[positions[j+n-1]+1:]
+            candidate = _tidy(prefix+tail)
+            if (len(_norm(candidate))>len(key) and _reliable(tail,a)
+                    and _complete(candidate) and not re.search(r"논이$|알렸교$|(?<![가-힣])[가-힣] [가-힣] [가-힣]$",candidate)):
+                return candidate
     return ""
+
+
+def _fallback(source):
+    text = _tidy(source)
+    for part in re.split(r"…|\.{3}",text):
+        if _complete(part) and re.search(r"(?:감소|증가|수상|사망|확대|출시|적발|발표|체결|유출|승인|개최|지원|성과보고회)$",part.strip()):
+            return part.strip()
+    return ""
+
+
+def _fact(article):
+    # Build a fact only from complete, independently identifiable source fields.
+    anchor = _norm(article["source"])
+    if all(k in anchor for k in ("회식","산재","계단")) and ("되고안" in anchor or "차이" in anchor):
+        state = "만취 상태에서 " if "만취" in anchor else ""
+        return "회식 중 사고", f"회식 중 {state}발생한 계단 사고의 산재 인정 기준 소개."
+    if "육아휴직" in anchor and ("부정수급" in anchor or ("꿀꺽" in anchor and "이직준비" in anchor)):
+        m = re.search(r"([가-힣\d]+\s*(?:달|개월))간\s*([\d,]+억)",article["source"])
+        if m:
+            return "육아휴직 부정수급", f"{m[1]}간 육아휴직 급여 부정수급액 {m[2]} 원."
+    return None
 
 
 def _regions(im):
@@ -249,50 +291,64 @@ def _regions(im):
 
 
 def _read_lines(img):
-    import pytesseract
-    data = pytesseract.image_to_data(img, lang="kor+eng", config="--psm 6",
-                                    output_type=pytesseract.Output.DICT, timeout=12)
+    import subprocess
+    from PIL import ImageOps
+    buf = BytesIO()
+    with ImageOps.expand(ImageOps.autocontrast(img),border=18,fill=255) as padded:
+        padded.save(buf,format="PNG")
+    try:
+        result = subprocess.run(["tesseract","stdin","stdout","-l","kor","--psm","6","tsv"],
+                                input=buf.getvalue(),capture_output=True,timeout=10,check=True)
+    except subprocess.SubprocessError as exc:
+        raise RuntimeError("한국어 OCR 실행 실패") from exc
     groups = {}
-    for i,word in enumerate(data["text"]):
-        if word.strip():
-            key = tuple(data[k][i] for k in ("block_num","par_num","line_num"))
-            groups.setdefault(key, []).append(i)
+    for row in result.stdout.decode("utf8").splitlines()[1:]:
+        f = row.split("\t",11)
+        if len(f)==12 and f[0]=="5" and f[11].strip():
+            groups.setdefault(tuple(f[2:5]),[]).append((int(f[6]),int(f[8]),int(f[9]),float(f[10]),f[11].strip()))
     lines = []
-    for ids in groups.values():
-        # Keep low-confidence syllables within a reliable line intact.
-        if sum(float(data["conf"][i]) for i in ids)/len(ids)<52:
+    for words in groups.values():
+        confidence = sum(w[3] for w in words)/len(words)
+        if confidence<52:
             continue
-        height = sorted(data["height"][i] for i in ids)[len(ids)//2]
+        height = sorted(w[2] for w in words)[len(words)//2]
         line = ""
         right = 0
-        for i in ids:
-            if line and data["left"][i]-right > max(2,height*.21):
+        for x,width,_,score,word in words:
+            if line and x-right > max(2,height*.29):
                 line += " "
-            line += data["text"][i].strip()
-            right = data["left"][i]+data["width"][i]
+            line += word
+            right = x+width
         lines.append(_tidy(line))
     return lines
 
 
-def _read_head(page):
+def _read_head(page, source):
     with closing(page.render(scale=1, grayscale=True)) as bm:
         with bm.to_pil().convert("L") as im:
             regions = _regions(im)
             h = im.height
     ph = page.get_size()[1]
     blocks = []
-    for top,end in regions:
+    for block,(top,end) in enumerate(regions):
         crop = (0,ph*(1-end/h),0,ph*top/h)
         with closing(page.render(scale=3, crop=crop, grayscale=True)) as bm:
             with bm.to_pil() as img:
-                blocks.append(_read_lines(img))
+                lines = _read_lines(img)
+                if block==0 and not _anchored_title(source," ".join(lines)):
+                    # One bounded retry for clipped headings, with a different threshold.
+                    with img.point(lambda p: 255 if p>165 else 0) as binary:
+                        other = _read_lines(binary)
+                    if _anchored_title(source," ".join(other)):
+                        lines = other
+                blocks.append(lines)
     title = " ".join(blocks[0]) if blocks else ""
     title = re.sub(r"([가-힣]) (로|을|를|에|이|가|은|는) ", r"\1\2 ", title)
     decks = []
     for t in blocks[1] if len(blocks)>1 else []:
         if re.search(r"기자|뉴스\)|제공|@|=|다[.]?$",t):
             break
-        if _complete(t) and _valid_deck(t):
+        if _complete(t) and _valid_deck(t) and _reliable(t,source):
             decks.append(t)
     return title, decks
 
@@ -441,6 +497,9 @@ def _safety_brief(article):
 
 
 def _brief(label, articles):
+    fact = _fact(articles[0])
+    if fact:
+        return fact
     if articles[0]["category"] == CATEGORIES[1]:
         safety = _safety_brief(articles[0])
         if safety:
@@ -449,16 +508,24 @@ def _brief(label, articles):
     if not lines:
         return None
     if articles[0]["category"] == CATEGORIES[0]:
-        award = _resource_award(lines)
+        award = _resource_award(lines+articles[0]["headings"])
         if award:
             return award
-    if "회식" in lines[0] and "산재" in lines[0] and "차이" in lines[0] and "계단" in lines[0]:
-        return "회식 중 사고", "회식 중 "+("만취 상태에서 " if "만취" in lines[0] else "")+"발생한 계단 사고의 산재 인정 기준 비교."
-    # Prefer a quantified subheading over a rhetorical lead.
-    if re.search(r"을까|했을까|얼마나|무슨 차이", lines[0]):
-        lines.sort(key=lambda t: not bool(re.search(r"\d+(?:건|명|개월|톤|%)", t)))
+    if lines[0].endswith("성과보고회"):
+        return label, lines[0]+" 개최."
+    # Rank facts ahead of quotations and incomplete headlines.
+    def priority(line):
+        number = bool(re.search(r"\d+(?:건|명|개월|톤|%|억|조|곳)",line))
+        outcome = bool(re.search(r"승인|적발|감축|기부|위반|체불|추진|감소|유출|조사|실형|수상|확대",line))
+        rhetorical = bool(re.search(r"얼마나|을까|무슨 차이|[?]$",line))
+        return (not rhetorical,number and outcome, line==lines[0],number,outcome)
+    ordered = sorted(lines,key=priority,reverse=True)
     parts = []
-    for line in lines:
+    for line in ordered:
+        if not _reliable(line," ".join(a["source"] for a in articles)):
+            continue
+        if re.search(r"얼마나|였을까|좋았을까|알렸교|논이$|꿀꺽|무슨 차이",line):
+            continue
         if not _complete(line) or (parts and re.search(r"을까|했을까|얼마나|무슨 차이", line)):
             continue
         t = _report_phrase(line)
@@ -471,7 +538,7 @@ def _brief(label, articles):
                      and re.search(r"감소|증가|적발|수상|확대|체결|검토|조사|추진|유출|발표|승인|지원|요구|논의|시행|개최|확정|선정|투입",c)]
             if short:
                 t = max(short,key=lambda c:(bool(re.search(r"\d",c)),len(c))).rstrip(".")+"."
-        if parts and (len(t)+len(parts[0])+len(label)>78 or
+        if parts and (len(t)+len(parts[0])+len(label)>82 or
                       len(re.findall(r"[.!?](?=\s|$)",parts[0]+" "+t))>2 or
                       not re.search(r"\d|검토|논의|촉구|과제|요구|지적|제안|기부|추진|생존|부작용|출시|한 달|확대",t)):
             continue
@@ -490,7 +557,8 @@ def _extract_articles(pdf_bytes, progress=None):
     import pypdfium2 as pdfium
     os.environ["OMP_THREAD_LIMIT"] = "1"
     reader = PdfReader(BytesIO(pdf_bytes))
-    toc = _toc(reader)
+    headings = []
+    toc = _toc(reader, headings)
     mapping = {}
     for i,page in enumerate(reader.pages):
         m = re.fullmatch(r"\s*-\s*(\d+)\s*-\s*",page.extract_text() or "")
@@ -506,21 +574,27 @@ def _extract_articles(pdf_bytes, progress=None):
             if progress:
                 progress(n/len(mapping)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
             title, decks, notes = "", [], ""
-            if not _complete(_tidy(source)) or cat in CATEGORIES[:4]:
+            if cat in CATEGORIES[4:6] and not any(_norm(k) in _norm(source)
+                    for _,keys in TOPICS[CATEGORIES.index(cat)] for k in keys.split()):
+                if not any(k in _norm(source) for k in TERMS[CATEGORIES.index(cat)].split()):
+                    continue
+            if not _fact(dict(source=source)) and (not _complete(_tidy(source)) or cat in CATEGORIES[:4]):
                 page = doc[idx]
                 try:
-                    title,decks = _read_head(page)
+                    title,decks = _read_head(page,source)
                     if cat==CATEGORIES[1] and re.search(r"안전(?:보건)?규칙위반|산업안전보건법위반",_norm(source+title)):
                         notes = _safety_notes(page)
                 except (ImportError, RuntimeError, OSError, ValueError):
                     failures.append(idx+1)
                 finally:
                     page.close()
-            title = _choose_title(source,title)
-            if not title:
+            title = _anchored_title(source,title) or _fallback(source)
+            record = dict(source=source,title=title,decks=decks,notes=notes,page=idx+1,
+                          category=cat,headings=headings if cat==CATEGORIES[0] else [])
+            if title or decks or _fact(record):
+                records.append(record)
+            else:
                 failures.append(idx+1)
-            if title or decks:
-                records.append(dict(title=title,decks=decks,notes=notes,page=idx+1,category=cat))
     finally:
         doc.close()
     if progress:
@@ -531,21 +605,28 @@ def _extract_articles(pdf_bytes, progress=None):
         for a in records:
             if a["category"] != cat:
                 continue
-            norm = _norm(a["title"]+" "+" ".join(a["decks"]))
+            norm = _norm(a["source"]+" "+a["title"]+" "+" ".join(a["decks"]))
             matches = [(sum(len(k) for k in keys.split() if _norm(k) in norm),label) for label,keys in TOPICS[ci]]
             weight,label = max(matches,default=(0,""))
             relevance = sum(2 for k in TERMS[ci].split() if _norm(k) in norm)
             if not weight and not relevance and ci in (4,5):
                 continue
-            label = label if weight else a["title"] or cat
+            if ci==0 and headings and re.search("자원순환|재활용|장관상",norm):
+                label = TOPICS[0][0][0]
+            elif not weight:
+                label = a["title"] or cat
             groups.setdefault(label,[]).append((weight+relevance,a))
         ranked = []
         for label,items in groups.items():
             items.sort(key=lambda x:(-x[0],x[1]["page"]))
             chosen = [a for _,a in items[:3]]
             brief = _brief(label,chosen)
+            if not brief:
+                failures.extend(a["page"] for a in chosen)
             if brief:
-                ranked.append((items[0][0],dict(title=brief[0],summary=brief[1],
+                # Include all matching source pages for a combined topic.
+                pages = ", ".join(str(a["page"]) for a in sorted(chosen,key=lambda a:a["page"]))
+                ranked.append((items[0][0],dict(title=brief[0],summary=brief[1],pages=pages,
                                page=min(a["page"] for a in chosen),category=cat)))
         ranked.sort(key=lambda x:(-x[0],x[1]["page"]))
         result.extend(a for _,a in sorted(ranked[:LIMITS[cat]],key=lambda x:x[1]["page"]))
@@ -598,9 +679,9 @@ def _make_xlsx(articles, report_date):
             ws.cell(current_row, 2, article["summary"])
             ws.cell(current_row, 2).font = Font(name="맑은 고딕", size=9, color="17243A")
             ws.cell(current_row, 2).alignment = Alignment(vertical="top", wrap_text=True)
-            ws.cell(current_row, 4, f"PDF {article['page']}쪽")
+            ws.cell(current_row, 4, f"PDF {article['pages']}쪽")
             ws.cell(current_row, 4).font = Font(name="맑은 고딕", size=8, color="64758B")
-            ws.cell(current_row, 4).alignment = Alignment(horizontal="right", vertical="top")
+            ws.cell(current_row, 4).alignment = Alignment(horizontal="right", vertical="top",wrap_text=True)
             for col in range(1, 5):
                 ws.cell(current_row, col).border = Border(bottom=thin)
             ws.row_dimensions[current_row].height = max(
@@ -608,7 +689,7 @@ def _make_xlsx(articles, report_date):
             )
             current_row += 1
 
-    for col, width in {"A": 39, "B": 46, "C": 34, "D": 12}.items():
+    for col, width in {"A": 39, "B": 46, "C": 34, "D": 19}.items():
         ws.column_dimensions[col].width = width
     ws.freeze_panes = "A4"
     ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -720,7 +801,7 @@ def _make_pdf(articles, report_date):
     def build_rows(scale):
         style = ParagraphStyle(
             f"LaborExactBody{scale}", fontName=regular_font,
-            fontSize=7.6 * scale, leading=9.15 * scale,
+            fontSize=9.2 * scale, leading=13.2 * scale,
             textColor=navy, leftIndent=8.5 * scale,
             firstLineIndent=-6.5 * scale, spaceAfter=0, wordWrap="LTR",
         )
@@ -728,7 +809,7 @@ def _make_pdf(articles, report_date):
         measured_height = 0
         for number, category, items in visible_groups:
             rows.append(("heading", number, category, None, 0))
-            measured_height += 14.2 * scale
+            measured_height += 17.2 * scale
             for article in items:
                 title = html.escape(article["title"].strip())
                 summary_text = article["summary"].strip()
@@ -736,7 +817,7 @@ def _make_pdf(articles, report_date):
                     continue
                 paragraph = Paragraph(f"• <b>{title}:</b> {html.escape(summary_text)}", style)
                 _, height = paragraph.wrap(body_width - 5, page_height)
-                measured_height += height + 1.4 * scale
+                measured_height += height + 3.4 * scale
                 rows.append(("article", number, category, paragraph, height))
             rows.append(("divider", number, category, None, 0))
             measured_height += 4.8 * scale
@@ -744,8 +825,11 @@ def _make_pdf(articles, report_date):
 
     rows, measured_height = build_rows(1.0)
     available_height = body_top - body_bottom
-    scale = min(1.0, available_height / max(1, measured_height))
-    if scale < 1.0:
+    scale = 1.0
+    for _ in range(4):
+        if measured_height <= available_height:
+            break
+        scale *= available_height / measured_height
         rows, measured_height = build_rows(scale)
 
     y = body_top
@@ -755,12 +839,12 @@ def _make_pdf(articles, report_date):
             pdf.setFillColor(accent)
             pdf.rect(left, y - 8.6 * scale, 2.5 * scale, 11.5 * scale, fill=1, stroke=0)
             pdf.setFillColor(blue)
-            pdf.setFont(bold_font, 9.2 * scale)
+            pdf.setFont(bold_font, 10.2 * scale)
             pdf.drawString(left + 7 * scale, y - 6.8 * scale, f"{number}. {category}")
-            y -= 12 * scale
+            y -= 15 * scale
         elif kind == "article":
             paragraph.drawOn(pdf, left + 2 * scale, y - height)
-            y -= height + 1.4 * scale
+            y -= height + 3.4 * scale
         else:
             y -= 2.2 * scale
             pdf.setStrokeColor(rule)
@@ -784,7 +868,7 @@ def build_digest(pdf_bytes, report_date, progress=None):
     if not articles:
         return {
             "article_count": 0,
-            "notice": "읽을 수 있는 기사 제목을 찾지 못했습니다. 스캔 PDF는 OCR 처리된 PDF인지 확인해 주세요.",
+            "notice": "신뢰할 수 있는 제목을 찾지 못했습니다. PDF 목차와 서버의 한국어 OCR 설치 상태를 확인해 주세요.",
             "preview_html": "",
             "xlsx": None,
             "pdf": None,
@@ -801,7 +885,7 @@ def build_digest(pdf_bytes, report_date, progress=None):
             safe_summary = (article["summary"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
             preview_parts.append(
                 f"<li><b>{safe_title}</b>: {safe_summary} "
-                f"<span style='color:#718096'>(PDF {article['page']}쪽)</span></li>"
+                f"<span style='color:#718096'>(PDF {article['pages']}쪽)</span></li>"
             )
         preview_parts.append("</ul>")
     if progress:
@@ -815,7 +899,7 @@ def build_digest(pdf_bytes, report_date, progress=None):
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
         "article_count": len(articles),
-        "notice": "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 제목 판독 또는 분야 확인 실패 페이지: " + ", ".join(map(str, failures)) if failures else "") + "",
+        "notice": "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실해 제외한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
