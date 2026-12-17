@@ -880,6 +880,27 @@ footer {{
     box-shadow: none !important;
 }}
 
+/* 근로복지공단 요약 버튼은 배경색과 관계없이 검정 글자를 유지한다. */
+.stApp :is(.st-key-labor_start_analysis, .st-key-labor_clear_analysis,
+           .st-key-download_labor_summary_xlsx, .st-key-download_labor_summary_pdf) button {{
+    background: #ffffff !important;
+    border-color: #94a3b8 !important;
+    opacity: 1 !important;
+}}
+
+.stApp :is(.st-key-labor_start_analysis, .st-key-labor_clear_analysis,
+           .st-key-download_labor_summary_xlsx, .st-key-download_labor_summary_pdf)
+           :is(button, button *) {{
+    color: #000000 !important;
+    -webkit-text-fill-color: #000000 !important;
+    opacity: 1 !important;
+}}
+
+.stApp .st-key-labor_start_analysis button:disabled {{
+    background: #e2e8f0 !important;
+    cursor: not-allowed;
+}}
+
 </style>
 """
 
