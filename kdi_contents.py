@@ -5,8 +5,7 @@ import re
 from io import BytesIO
 from urllib.parse import urlsplit
 
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font
+from openpyxl import load_workbook
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
@@ -95,40 +94,12 @@ def preview(groups):
     return "".join(parts) + "</div>"
 
 
-def excel(groups):
-    from unicodedata import east_asian_width
-    book = Workbook()
-    sheet = book.active
-    sheet.title = "KDI 목차 요약"
-    sheet.sheet_view.showGridLines = False
-    sheet.column_dimensions["A"].width = 4
-    sheet.column_dimensions["B"].width = 108
-    sheet.sheet_properties.pageSetUpPr.fitToPage = True
-    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
-    sheet.page_setup.fitToWidth = 1
-    sheet.page_setup.fitToHeight = 0
-    n = 1
+def plain_text(groups):
+    """Use Windows line endings and UTF-8 BOM for Korean text editors."""
+    sections = []
     for name, rows in groups.items():
-        sheet.merge_cells(start_row=n, end_row=n, start_column=1, end_column=2)
-        sheet.cell(n, 1, name).font = Font(name="맑은 고딕", size=14, bold=True, color="000000")
-        sheet.row_dimensions[n].height = 29
-        n += 1
-        for title, url in rows:
-            dot = sheet.cell(n, 1, "■")
-            dot.font = Font(name="맑은 고딕", size=10, color="A6A6A6")
-            dot.alignment = Alignment(vertical="center", horizontal="center")
-            cell = sheet.cell(n, 2, title)
-            if url:
-                cell.hyperlink = url
-            cell.font = Font(name="맑은 고딕", size=12, color="000000")
-            cell.alignment = Alignment(wrap_text=True, vertical="center", indent=0)
-            units = sum(2 if east_asian_width(c) in "WFA" else 1 for c in title)
-            sheet.row_dimensions[n].height = 24 * (1 + (units-1)//90)
-            n += 1
-        n += 1
-    buf = BytesIO()
-    book.save(buf)
-    return buf.getvalue()
+        sections.append("\r\n".join([name] + [f"■ {title}" for title, _ in rows]))
+    return ("\r\n\r\n".join(sections) + "\r\n").encode("utf-8-sig")
 
 
 def pdf(groups, fonts):
@@ -238,14 +209,18 @@ def render(st, font_loader):
             return
         st.caption(" · ".join([f"총 {sum(map(len,groups.values()))}건"]+
                               [f"{name} {len(items)}건" for name,items in groups.items()]))
-        if state.get("groups") != groups:
-            state.update(groups=groups, xlsx=excel(groups), pdf=None)
+        if state.get("groups") != groups or "txt" not in state:
+            state.pop("xlsx", None)
+            state.update(groups=groups, txt=plain_text(groups), pdf=None)
             try:
                 state["pdf"] = pdf(groups, font_loader())
             except Exception:
-                st.warning("PDF를 만들지 못했습니다. 엑셀 파일을 이용해 주세요.")
-        st.download_button("목차 엑셀 다운로드", state["xlsx"], "KDI_목차요약.xlsx",
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",key="kdi_xlsx")
+                state["pdf"] = None
         if state["pdf"]:
-            st.download_button("목차 PDF 다운로드", state["pdf"], "KDI_목차요약.pdf", mime="application/pdf",key="kdi_pdf")
+            st.download_button("목차 PDF 다운로드", state["pdf"], "KDI_목차요약.pdf",
+                               mime="application/pdf", key="kdi_pdf")
+        else:
+            st.warning("PDF를 만들지 못했습니다. TXT 파일을 이용해 주세요.")
+        st.download_button("목차 TXT 다운로드", state["txt"], "KDI_목차요약.txt",
+                           mime="text/plain; charset=utf-8", key="kdi_txt")
         st.html(preview(groups))
