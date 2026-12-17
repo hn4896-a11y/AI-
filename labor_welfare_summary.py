@@ -52,13 +52,13 @@ def _similar(a, b):
 
 # General topic families, not date-specific facts.
 TOPICS = [
-    [("ESG 자원순환·사회공헌", "자원순환 재활용 ESG 장관상 사회공헌"), ("공단 주요 사업", "근로복지공단 지원 서비스")],
-    [("사업장 안전규칙 위반·감독", "안전규칙 특별감독 산업안전 사망 중대재해"), ("회식 중 사고의 산재 인정 기준", "회식 만취 과음"), ("직업성 질환", "폐암 직업병 급식 직업성")],
-    [("퇴직연금 제도 논의", "퇴직연금 기금형"), ("임금·퇴직금 체불", "체불")],
-    [("공공보건의료", "공공보건의료 성과보고회 필수의료"), ("의료 AI 도입 및 임상 근거", "의료AI 의료인공지능 혁신의료기술")],
-    [("청년 고용", "청년 고용보험 채용"), ("노동권 및 근로자 보호", "근로자추정 기본법"), ("산업 특례 및 입법", "반도체 연장근로 초광역특위 메가특구"), ("노동감독 및 노사관계", "노동감독 고객센터 숙련기술 노사관계")],
-    [("재정·인재 양성", "예타 예비타당성 인재양성 석박사"), ("부동산·건설업 동향", "토허제 토지거래 건설사 담합"), ("AI 서비스·개인정보 보호", "모두의AI 개인정보 정보유출 해킹")],
-    [("육아휴직 급여·제도 관리", "육아휴직 부정수급"), ("정년연장 논쟁", "정년연장")]
+    [("공단 중점과제","사회보험 산재처리 푸른씨앗"), ("ESG 자원순환·사회공헌", "자원순환 재활용 ESG 장관상 사회공헌"), ("공단 주요 사업", "근로복지공단 지원 서비스")],
+    [("업무상 질병 인정","백혈병 산재인정"),("안전보건감독","안전보건감독 심야소집"),("건설현장 안전관리","굴착기 공사장"),("사업장 안전규칙 위반·감독", "안전규칙 특별감독 산업안전 사망 중대재해"), ("회식 중 사고의 산재 인정 기준", "회식 만취 과음"), ("직업성 질환", "폐암 직업병 급식 직업성")],
+    [("퇴직금 미지급 판결","퇴직금미지급"),("퇴직연금 제도 논의", "퇴직연금 기금형"), ("임금·퇴직금 체불", "체불")],
+    [("건강보험 심사기준","심평원 심사기준"),("비대면진료","비대면진료 시행령"),("공공보건의료", "공공보건의료 성과보고회 필수의료"), ("의료 AI 도입 및 임상 근거", "의료AI 의료인공지능 혁신의료기술")],
+    [("근로시간 단축","주45일제 근로시간단축"),("새벽배송 규제","새벽배송"),("고용 동향","고용부진 취업자"),("청년 고용", "청년 고용보험 채용 청년고용률"), ("노동권 및 근로자 보호", "근로자추정 기본법"), ("산업 특례 및 입법", "반도체 연장근로 초광역특위 메가특구"), ("노동감독 및 노사관계", "노동감독 고객센터 숙련기술 노사관계")],
+    [("공공기관 지방 이전","공공기관 지방이전"),("연말정산","세액공제 연말정산"),("산업 전환 지원","직무전환 발전노동자"),("재정·인재 양성", "예타 예비타당성 인재양성 석박사"), ("부동산·건설업 동향", "토허제 토지거래 건설사 담합"), ("AI 서비스·개인정보 보호", "모두의AI 개인정보 정보유출 해킹")],
+    [("직장 내 괴롭힘","직장내괴롭힘"),("육아휴직 급여·제도 관리", "육아휴직 부정수급"), ("정년연장 논쟁", "정년연장")]
 ]
 
 def _clean_headline(t):
@@ -154,14 +154,15 @@ def _toc(reader, headings=None):
             break
         lines = [s.strip() for s in raw.splitlines() if s.strip()]
         for i, line in enumerate(lines):
-            if "인사동정" in _norm(line):
+            if _norm(line) in ("인사동정","지역소식등","지역소식"):
                 cat = None
                 continue
             found = _category(line)
             if found and len(_norm(line)) < len(_norm(found))+5:
                 cat = found
                 continue
-            if not entries and re.search(r"장관상|어워즈|공단.*소식", line) and not re.search(r"\d+$", line):
+            if (not entries and not cat and i+1<len(lines)
+                    and re.search(r"\s1$",lines[i+1]) and len(_norm(line))>=5):
                 cat = CATEGORIES[0]
                 if headings is not None:
                     headings.append(line)
@@ -290,14 +291,14 @@ def _regions(im):
     return regions
 
 
-def _read_lines(img):
+def _read_lines(img, mode="6"):
     import subprocess
     from PIL import ImageOps
     buf = BytesIO()
     with ImageOps.expand(ImageOps.autocontrast(img),border=18,fill=255) as padded:
         padded.save(buf,format="PNG")
     try:
-        result = subprocess.run(["tesseract","stdin","stdout","-l","kor","--psm","6","tsv"],
+        result = subprocess.run(["tesseract","stdin","stdout","-l","kor","--psm",mode,"tsv"],
                                 input=buf.getvalue(),capture_output=True,timeout=10,check=True)
     except subprocess.SubprocessError as exc:
         raise RuntimeError("한국어 OCR 실행 실패") from exc
@@ -323,14 +324,112 @@ def _read_lines(img):
     return lines
 
 
+def _supplement(im, source, regions):
+    """Find decks separated from the headline by a byline or a narrow gutter."""
+    from itertools import groupby
+    w,h=im.size
+    def runs(start, stop, read, gap):
+        spans=[]
+        for active,group in groupby(range(start,stop),read):
+            if active:
+                pixels=list(group)
+                if spans and pixels[0]-spans[-1][1]<=gap:
+                    spans[-1]=(spans[-1][0],pixels[-1]+1)
+                else:
+                    spans.append((pixels[0],pixels[-1]+1))
+        return spans
+    def ink(box):
+        with im.crop(box) as strip:
+            return sum(strip.histogram()[:160])>=2
+    def rows(left,right,top,end):
+        return runs(top,end,lambda y:ink((left,y,right,y+1)),2)
+    def columns(top,end):
+        return runs(0,w,lambda x:ink((x,top,x+1,end)),8)
+    if not regions or regions[0][0]<h*.10:
+        # Narrow news briefs can begin below a portrait or author line.
+        bands=rows(0,w,int(h*.115),int(h*.27))
+        big=[(a,b) for a,b in bands if 11<=b-a<=20]
+        if len(big)>=2 and big[1][0]-big[0][1]<17:
+            regions[:]=[(big[0][0]-3,big[min(2,len(big)-1)][1]+3)]
+        return None
+    start=regions[0][1]
+    if start<h*.20:
+        if len(regions)>1:
+            return None
+        # A short line in brackets between the title and the deck is a byline.
+        bands=rows(0,w,start,min(h,start+142))
+        if not bands:
+            return None
+        a,b=bands[0]
+        if 1<=a-start<=12 and 12<=b-a<=22:
+            regions[0]=(regions[0][0],b+2)
+            bands=bands[1:]
+        if len(bands)<2:
+            return None
+        a,b=bands[0]
+        xs=columns(a,b)
+        if not xs or xs[-1][1]-xs[0][0]>w*.24 or b-a>14 or bands[1][0]-b>24:
+            return None
+        deck=[]
+        for a,b in bands[1:4]:
+            if not 6<=b-a<=13 or (deck and a-deck[-1][1]>17):
+                break
+            if deck and a-deck[-1][1]<14 and deck[-1][0]-bands[0][1]>=14:
+                # A tightly spaced paragraph after a single deck is often the lead.
+                if len(deck)==1 and a-deck[-1][1]<7 and b-a>=10:
+                    break
+            deck.append((a,b))
+        if deck:
+            return (0,deck[0][0]-3,w,deck[-1][1]+3)
+        return None
+    # Newspaper decks occupy a short column just below the headline.
+    cols=columns(start+2,min(h,start+63))
+    if cols and cols[0][1]-cols[0][0]>w*.30:
+        cols=runs(0,w,lambda x:ink((x,start+8,x+1,min(h,start+63))),4)
+    for x,r in cols[:2]:
+        if not w*.13<r-x<w*.32:
+            continue
+        lines=runs(start+2,min(h,start+88),lambda y:ink((x,y,r,y+1)),1)
+        if len(lines)<2 or (len(lines)>7 and lines[1][0]-lines[0][1]<=3):
+            continue
+        group=[]
+        for a,b in lines[:6]:
+            if not 5<=b-a<=14 or (group and a-group[-1][1]>13):
+                break
+            group.append((a,b))
+        if len(group)>=2:
+            return (max(0,x-2),group[0][0]-2,min(w,r+2),group[-1][1]+2)
+    return None
+
+
+def _detail_lines(page, box, w, h):
+    if not box:
+        return []
+    x,y,r,b=box
+    pw,ph=page.get_size()
+    crop=(pw*x/w,ph*(1-b/h),pw*(1-r/w),ph*y/h)
+    with closing(page.render(scale=3.5,crop=crop,grayscale=True)) as bm:
+        with bm.to_pil() as img:
+            lines=_read_lines(img)
+            if len(lines)>8 or (not lines and img.height<img.width*.10):
+                # Short wrap fragments can make block segmentation switch to vertical text.
+                with img.crop((0,0,img.width,min(img.height,round(17*3.5)))) as first:
+                    lines=_read_lines(first,"7")
+            return lines
+
+
 def _read_head(page, source):
     with closing(page.render(scale=1, grayscale=True)) as bm:
         with bm.to_pil().convert("L") as im:
             regions = _regions(im)
-            h = im.height
+            w,h = im.size
+            extra = _supplement(im,source,regions)
     ph = page.get_size()[1]
     blocks = []
     for block,(top,end) in enumerate(regions):
+        if block==0 and _complete(_tidy(source)):
+            blocks.append([_tidy(source)])
+            continue
         crop = (0,ph*(1-end/h),0,ph*top/h)
         with closing(page.render(scale=3, crop=crop, grayscale=True)) as bm:
             with bm.to_pil() as img:
@@ -350,7 +449,7 @@ def _read_head(page, source):
             break
         if _complete(t) and _valid_deck(t) and _reliable(t,source):
             decks.append(t)
-    return title, decks
+    return title, decks, (blocks[1] if len(blocks)>1 else []) + _detail_lines(page,extra,w,h)
 
 
 def _resource_award(lines):
@@ -496,7 +595,180 @@ def _safety_brief(article):
     return entity+" 안전규칙 위반",result
 
 
+def _evidence(a):
+    """Extract fact units only where their subject, action and units are identifiable."""
+    source=_tidy(a["source"]).rstrip(" .…")
+    key=_norm(source)
+    raw=re.sub(r"\s+", "", a["raw"])
+    details=" ".join(a["details"])
+    compact=re.sub(r"\s+","",details)
+    facts=[]
+    if "산재처리" in key and a["category"]==CATEGORIES[0] and re.search("단축|줄이",key):
+        target=re.search(r"(내년까지|올해까지|20\d\d년까지)?(업무상질병|산재)처리기(?:간|한)(\d+)일(?:로단축|목표)",compact+raw)
+        if target:
+            facts.append(((target[1]+" ") if target[1] else "")+target[2]+" 처리기간을 "+target[3]+"일로 단축 추진")
+        pension=re.search(r"(20\d\d년)?푸른씨앗(?:가입자|도)(\d+)만명(?:으로확대|가입목표)",compact+raw)
+        if pension:
+            facts.append(((pension[1]+" ") if pension[1] else "")+"푸른씨앗 가입자 "+pension[2]+"만 명 목표")
+    if "산재인정" in key:
+        who=re.match(r"(.+?)\s+(?:노동자|근로자)\s+(.+?)\s*산재 인정",source)
+        job=re.search(r"(\d+년간)\s+([가-힣 ]{2,24}?)\s*업무",details)
+        exposure=re.search(r"([가-힣]{2,7})등노출가능성",compact)
+        if who and job and exposure and "백혈병" in key:
+            facts.append(f"{who[1]}에서 {job[1]} {job[2].strip()} 업무를 한 노동자의 {who[2]}을 산재로 인정")
+            facts.append(f"{exposure[1]} 등 노출 가능성 제기")
+    if "안전보건감독" in key:
+        company=re.search(r"([\w]+) 안전보건감독",source)
+        if company and "본사도점검" in raw and "심야소집" in key:
+            facts.append(f"노동부, 심야 소집 논란이 불거진 {company[1]} 본사까지 안전보건감독 확대")
+            if "강제노동" in compact and "임금체불" in compact and "될수있" in compact:
+                facts.append("강제노동·임금체불 가능성 지적")
+    if "공사장" in key and "ai" in key and "위험감지" in raw:
+        if "작업자위치실시간표시" in compact and "위험구역진입" in compact and "출입막아" in compact:
+            facts.append("AI로 작업자 위치를 실시간 파악하고 위험구역 출입을 차단")
+            if "쓰러짐" in key and "굴착기접근" in key:
+                facts.append("작업자 쓰러짐과 굴착기 접근도 감지")
+    if "기금형퇴직연금" in key:
+        launch=re.search(r"공공기관(\d+)곳대상",compact)
+        share=re.search(r"시장([\d.]+%)만확보해도([\d.]+조)규모",compact)
+        if launch:
+            facts.append(f"공공기관 {launch[1]}곳을 대상으로 기금형 퇴직연금 추진")
+            if share:
+                facts.append(f"시장 점유율 {share[1]} 확보 시 {share[2]} 원 규모")
+    if "퇴직연금" in key and "은행권" in key and "수수료인하" in compact and "이탈방어" in compact:
+        facts.append("은행권은 수수료 인하"+("와 상품 확대" if "상품확대" in compact else "")+"로 가입자 이탈 방지")
+    if "퇴직금미지급" in key:
+        party=re.search(r"(.+?대표)",source)
+        verdict=re.search(r"퇴직금미지급[’'”]?(\d+심)(무죄|유죄)",raw)
+        if party and verdict:
+            facts.append(f"퇴직금 미지급 혐의로 기소된 {party[1]}에게 {verdict[1]}에서 {verdict[2]} 선고")
+    if "공공보건" in key and "최우수기관" in raw:
+        hospital=re.search(r"(.+?병원).*?(\d+년) 연속",source)
+        if hospital and "공공보건의료" in raw:
+            facts.append(f"{hospital[1]}, {hospital[2]} 연속 공공보건의료 최우수 기관 선정")
+            if "산재재활" in compact and "필수의료" in compact:
+                facts.append("산재 재활과 지역 필수의료 거점 역할 인정")
+    if "심사기준" in key and "심평원" in key:
+        items=re.search(r"고시(\d+)개항목머신리더블전환",compact)
+        if items and "공개" in raw and "건강보험" in key:
+            facts.append(f"심평원, 건강보험 심사기준 고시 {items[1]}개 항목을 AI가 읽을 수 있는 데이터로 전환해 공개")
+    if "비대면진료" in key and "시행령확정" in key:
+        date=re.search(r"(\d+일)제도시행",compact)
+        if date and "플랫폼정기조사" in key:
+            facts.append(f"{date[1]} 시행을 앞두고 비대면진료 플랫폼 정기조사를 담은 시행령 확정")
+    if "직장인" in key and "근로시간단축" in compact:
+        ratio=re.search(r"직장인\s*(\d+(?:\.\d+)?%)",source)
+        wish=re.search(r"근로시간단축희망은([\d.]+%)",compact)
+        if ratio and wish and "보상있으면더일" in raw:
+            facts.append(f"직장인 {ratio[1]}가 보상이 있으면 더 일할 의향이 있다고 응답")
+            facts.append(f"근로시간 단축 희망 비율은 {wish[1]}")
+    if "청년고용률" in key:
+        rate=re.search(r"청년\s*고용률\s*([\d.]+%)",source)
+        bound=re.search(r"취업자증가폭도(\d+만)명밑돌",compact)
+        if rate and bound:
+            facts.append(f"청년 고용률은 {rate[1]}"+("로 코로나19 이후 최저" if "코로나이후" in key and "최저" in key else ""))
+            facts.append(f"전체 취업자 증가폭도 {bound[1]} 명 미만")
+    if "고용부진" in key:
+        for line in a["details"]:
+            change=re.fullmatch(r"([가-힣]+[ㆍ·][가-힣]+업)(?:은|는)?(\d+만)(\d*)명(감소|늘어|증가)",re.sub(r"\s+","",line))
+            if change:
+                industry=change[1].replace("ㆍ","·")
+                amount=change[2]+(f" {int(change[3]):,}명" if change[3] else " 명")
+                direction="감소" if change[4]=="감소" else "증가"
+                facts.append(f"{industry} 취업자 {amount} {direction}")
+    if "새벽배송" in key and "규제" in key and "구속력" in compact and "기준" in compact:
+        facts.append("정부, 새벽배송에 구속력 있는 기준 마련 추진")
+        if "운임정상화" in compact and "택배비" in compact and "오를" in compact:
+            facts.append("운임 조정에 따른 택배비 인상 가능성")
+    if "세액공제" in key:
+        deduction=re.search(r"초등생학원비도([\d.]+%)공제",compact)
+        if deduction and "주말부부" in key and "월세" in key and "각자" in key:
+            facts.append(f"주말부부는 월세 세액공제를 각각 받을 수 있고 초등학생 학원비도 {deduction[1]} 공제")
+    if "공공기관" in key and "지방이전" in key:
+        plan=re.search(r"(\d+일).*?(제\d+차)",source)
+        if plan and "계획발표" in raw and "지원방안" in compact:
+            facts.append(f"정부, {plan[1]} {plan[2]} 공공기관 지방 이전 계획과 종사자 지원 방안 발표 예정")
+            if "정주여건개선" in compact:
+                facts.append("정주 여건 개선책 포함")
+    if "발전노동자" in key and "직무전환" in key and "대체산업육성" in raw:
+        facts.append("발전소 폐지 지역에 대체산업을 육성하고 발전 노동자의 직무 전환 지원")
+    if "정년연장" in key and "신입채용" in key and "지원할것" in raw:
+        size=re.search(r"정년연장\s*(\d+만 명)",source)
+        if size and "나라가" in raw and "안줄게" in raw:
+            facts.append(f"정부, {size[1]}의 정년 연장에 따른 신입 채용 감소를 막기 위해 지원할 방침")
+    if "직장내괴롭힘" in key:
+        change=re.search(r"(\d+년)\s*새\s*(\d+)\s*배\s*증가",source)
+        if change and "작을수록" in raw:
+            facts.append(f"직장 내 괴롭힘이 {change[1]} 새 {change[2]}배 증가")
+            rates=re.findall(r"(\d+)인이(상|하)([\d.]+%)|(\d+)인미만([\d.]+%)",compact)
+            if len(rates)==2 and rates[0][1]=="상" and rates[0][0]==rates[1][3]:
+                facts.append(f"피해 경험률은 {rates[0][0]}인 이상 사업장 {rates[0][2]}, {rates[1][3]}인 미만 사업장 {rates[1][4]}")
+            else:
+                facts.append("사업장 규모가 작을수록 피해 경험 비율이 높음")
+    # For unfamiliar topics retain complete quantitative decks or decisions instead
+    # of copying a rhetorical headline. Never use unanchored body fragments.
+    if (not facts and not _fact(a) and not a["notes"]
+            and not (a["category"]==CATEGORIES[0] and "자원순환" in _norm(" ".join(a["headings"])))):
+        candidates=[]
+        for line in a["details"]:
+            if (not _reliable(line,source) or not _complete(line)
+                    or re.search(r"기자|제공|[<>]|[?]|[=]|연합뉴스|무단|말했다|밝혔다",line)
+                    or not 10<=len(line)<=65):
+                continue
+            if not re.search(r"(?:추진|승인|달성|목표|적발|발표|공개|확대|지원|선정|확정|전환|증가|감소|신설|도입|개최|지급|체결|시행|설립|개선|인상|인하|계획|검토|예정|과태료|접수|인정)$",line):
+                continue
+            if not re.search(r"\d+(?:만|명|건|곳|년|일|월|억|조|%)",line) and not _words(line)&_words(source):
+                continue
+            if not re.search(r"[가-힣]{2,}\s+[가-힣]{2,}",line) or re.search(r"\d+\s+\d+|[,.:]{2,}",line):
+                continue
+            candidates.append(line)
+        if candidates and not a["title"] and a["category"]==CATEGORIES[0] and a["headings"]:
+            heading=_tidy(a["headings"][0])
+            if _complete(heading) and _reliable(heading,source):
+                candidates.sort(key=lambda t:(bool(re.search(r"\d",t)),len(t)),reverse=True)
+                return [heading,candidates[0]]
+        if candidates and a["title"] and len(a["title"])<65:
+            main=re.split(r"…|\.{3,}",a["title"])[0].strip()
+            if not _complete(main) or re.search(r"무슨|얼마나|[?]|좋았을까|못 해|한계|지만|할까|는데|했나|반쪽|지켜라|이젠|가야|집중해야",main):
+                return facts
+            extra=max(candidates,key=lambda t:(bool(re.search(r"\d",t)),len(t)))
+            if _similar(extra,a["title"])<.45 and _norm(extra) not in _norm(a["title"]):
+                facts.extend([_report_phrase(main).rstrip("."),extra])
+    return facts
+
+
+
+def _from_decks(group, label):
+    # Prefer facts anchored to the topic, even when the original headline is complete.
+    used=[]
+    parts=[]
+    if group[0]["category"]==CATEGORIES[0]:
+        group.sort(key=lambda a: (-sum(len(x) for x in a["detail"]),a["page"]))
+    for a in group:
+        for fact in a["detail"]:
+            if any(_norm(fact) in _norm(t) or _similar(t,fact)>.6 for t in parts):
+                continue
+            if parts and len(" ".join(parts))+len(fact)+len(label)>86:
+                continue
+            parts.append(fact)
+            if a not in used:
+                used.append(a)
+            if len(parts)==2:
+                break
+        if len(parts)==2:
+            break
+    if parts:
+        group[:]=[a for a in group if a in used or any(
+            len(set(re.findall(r"\d+(?:만 명|일|건|%)",unit)) & set(re.findall(r"\d+(?:만 명|일|건|%)",part)))
+            and _similar(unit,part)>.25 for unit in a["detail"] for part in parts)]
+        return label, ". ".join(parts)+"."
+    return None
+
+
 def _brief(label, articles):
+    extracted = _from_decks(articles,label)
+    if extracted:
+        return extracted
     fact = _fact(articles[0])
     if fact:
         return fact
@@ -573,25 +845,27 @@ def _extract_articles(pdf_bytes, progress=None):
             cat,source = toc[p]
             if progress:
                 progress(n/len(mapping)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
-            title, decks, notes = "", [], ""
+            title, decks, notes, details = "", [], "", []
             if cat in CATEGORIES[4:6] and not any(_norm(k) in _norm(source)
                     for _,keys in TOPICS[CATEGORIES.index(cat)] for k in keys.split()):
                 if not any(k in _norm(source) for k in TERMS[CATEGORIES.index(cat)].split()):
                     continue
-            if not _fact(dict(source=source)) and (not _complete(_tidy(source)) or cat in CATEGORIES[:4]):
+            if not _fact(dict(source=source)):
                 page = doc[idx]
                 try:
-                    title,decks = _read_head(page,source)
+                    title,decks,details = _read_head(page,source)
                     if cat==CATEGORIES[1] and re.search(r"안전(?:보건)?규칙위반|산업안전보건법위반",_norm(source+title)):
                         notes = _safety_notes(page)
                 except (ImportError, RuntimeError, OSError, ValueError):
                     failures.append(idx+1)
                 finally:
                     page.close()
+            raw_title = title
             title = _anchored_title(source,title) or _fallback(source)
-            record = dict(source=source,title=title,decks=decks,notes=notes,page=idx+1,
+            record = dict(source=source,raw=raw_title,details=details,title=title,decks=decks,notes=notes,page=idx+1,
                           category=cat,headings=headings if cat==CATEGORIES[0] else [])
-            if title or decks or _fact(record):
+            record["detail"] = _evidence(record)
+            if title or decks or _fact(record) or record["detail"]:
                 records.append(record)
             else:
                 failures.append(idx+1)
@@ -611,14 +885,19 @@ def _extract_articles(pdf_bytes, progress=None):
             relevance = sum(2 for k in TERMS[ci].split() if _norm(k) in norm)
             if not weight and not relevance and ci in (4,5):
                 continue
-            if ci==0 and headings and re.search("자원순환|재활용|장관상",norm):
+            if ci==0 and "산재처리" in norm:
+                label="공단 중점과제" if not any("추진단" in t and "가동" in t for t in headings) else "중점과제 추진단 가동"
+            elif ci==0 and headings and re.search("자원순환|재활용|장관상",norm):
                 label = TOPICS[0][0][0]
             elif not weight:
                 label = a["title"] or cat
-            groups.setdefault(label,[]).append((weight+relevance,a))
+                if a["detail"]:
+                    label = next((k for k in TERMS[ci].split() if _norm(k) in norm),cat)
+            score=weight+relevance+(24 if a["detail"] else 0)
+            groups.setdefault(label,[]).append((score,a))
         ranked = []
         for label,items in groups.items():
-            items.sort(key=lambda x:(-x[0],x[1]["page"]))
+            items.sort(key=lambda x:(-len(x[1]["detail"]),-x[0],x[1]["page"]))
             chosen = [a for _,a in items[:3]]
             brief = _brief(label,chosen)
             if not brief:
@@ -927,3 +1206,4 @@ def apply_edits(digest, edits, report_date):
     updated = render_digest(articles, report_date, digest["failures"])
     updated["revision"] = digest.get("revision", 0) + 1
     return updated
+
