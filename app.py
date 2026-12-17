@@ -630,7 +630,8 @@ footer {{
 .st-key-eff_sub4 button,
 .st-key-sum_sub1 button,
 .st-key-sum_sub2 button,
-.st-key-sum_sub3 button {{
+.st-key-sum_sub3 button,
+.st-key-sum_sub4 button {{
     background: rgba(255,255,255,.08) !important;
     color: #c2d6ff !important;
     border: 1px solid rgba(255,255,255,.2) !important;
@@ -642,7 +643,8 @@ footer {{
 .st-key-eff_sub4 button p,
 .st-key-sum_sub1 button p,
 .st-key-sum_sub2 button p,
-.st-key-sum_sub3 button p {{
+.st-key-sum_sub3 button p,
+.st-key-sum_sub4 button p {{
     color: #c2d6ff !important;
 }}
 
@@ -652,7 +654,8 @@ footer {{
 .st-key-eff_sub4 button:hover,
 .st-key-sum_sub1 button:hover,
 .st-key-sum_sub2 button:hover,
-.st-key-sum_sub3 button:hover {{
+.st-key-sum_sub3 button:hover,
+.st-key-sum_sub4 button:hover {{
     background: rgba(255,255,255,.2) !important;
     border-color: #9be7ff !important;
     color: #ffffff !important;
@@ -664,7 +667,8 @@ footer {{
 .st-key-eff_sub4 button:hover p,
 .st-key-sum_sub1 button:hover p,
 .st-key-sum_sub2 button:hover p,
-.st-key-sum_sub3 button:hover p {{
+.st-key-sum_sub3 button:hover p,
+.st-key-sum_sub4 button:hover p {{
     color: #ffffff !important;
 }}
 
@@ -1544,7 +1548,7 @@ elif st.session_state.page == "summary":
             st.markdown('</div>', unsafe_allow_html=True)
 
         with st.container(key="sum_subtabs"):
-            sc1, sc2, sc3 = st.columns(3)
+            sc1, sc2, sc3, sc4 = st.columns(4)
 
             with sc1:
                 st.button(
@@ -1566,6 +1570,14 @@ elif st.session_state.page == "summary":
                     "3. 근로복지공단 요약",
                     key="sum_sub3",
                     on_click=lambda: set_sum_subtab("labor"),
+                    use_container_width=True,
+                )
+
+            with sc4:
+                st.button(
+                    "4. KDI 목차 요약",
+                    key="sum_sub4",
+                    on_click=lambda: set_sum_subtab("kdi"),
                     use_container_width=True,
                 )
 
@@ -1858,6 +1870,10 @@ elif st.session_state.page == "summary":
                     )
                 except Exception as exc:
                     st.error(f"데이터를 처리하는 도중 오류가 발생했습니다: {exc}")
+
+        elif current_sum_sub == "kdi":
+            import kdi_contents
+            kdi_contents.render(st, labor_welfare_summary._font_name)
 
         elif current_sum_sub == "labor":
             st.markdown(
