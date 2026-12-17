@@ -676,7 +676,7 @@ def _make_xlsx(articles, report_date):
             ws.cell(current_row, 1).font = Font(name="맑은 고딕", size=10, bold=True, color="17243A")
             ws.cell(current_row, 1).alignment = Alignment(vertical="top", wrap_text=True)
             ws.merge_cells(start_row=current_row, start_column=2, end_row=current_row, end_column=3)
-            ws.cell(current_row, 2, article["summary"])
+            ws.cell(current_row, 2, article["summary"]).data_type = "s"
             ws.cell(current_row, 2).font = Font(name="맑은 고딕", size=9, color="17243A")
             ws.cell(current_row, 2).alignment = Alignment(vertical="top", wrap_text=True)
             ws.cell(current_row, 4, f"PDF {article['pages']}쪽")
@@ -865,6 +865,11 @@ def build_digest(pdf_bytes, report_date, progress=None):
     articles, failures = _extract_articles(pdf_bytes, progress)
     for article in articles:
         article["category"] = _classify(article)
+    return render_digest(articles, report_date, failures, progress)
+
+
+def render_digest(articles, report_date, failures=(), progress=None):
+    """Render the current report without reopening the uploaded PDF or running OCR."""
     if not articles:
         return {
             "article_count": 0,
@@ -898,6 +903,8 @@ def build_digest(pdf_bytes, report_date, progress=None):
     except Exception as exc:
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
+        "articles": articles,
+        "failures": list(failures),
         "article_count": len(articles),
         "notice": "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실해 제외한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
@@ -906,3 +913,17 @@ def build_digest(pdf_bytes, report_date, progress=None):
         "pdf_error": pdf_error,
     }
 
+
+def apply_edits(digest, edits, report_date):
+    """Preserve grouping and source pages. Only commit fully validated edits."""
+    if len(edits) != len(digest["articles"]):
+        raise ValueError("기사 수가 변경됐습니다. 수정 화면을 다시 열어 주세요.")
+    articles = []
+    for index, (article, pair) in enumerate(zip(digest["articles"], edits), 1):
+        title, summary = (" ".join(value.split()) for value in pair)
+        if not title or not summary:
+            raise ValueError(f"{index}번 기사의 제목과 요약을 모두 입력해 주세요.")
+        articles.append(dict(article, title=title, summary=summary))
+    updated = render_digest(articles, report_date, digest["failures"])
+    updated["revision"] = digest.get("revision", 0) + 1
+    return updated
