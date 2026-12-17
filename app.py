@@ -881,14 +881,16 @@ footer {{
 }}
 
 /* 근로복지공단 요약 버튼은 배경색과 관계없이 검정 글자를 유지한다. */
-.stApp :is(.st-key-labor_start_analysis, .st-key-labor_clear_analysis,
+.stApp :is(.st-key-labor_edit, .st-key-labor_fields,
+           .st-key-labor_start_analysis, .st-key-labor_clear_analysis,
            .st-key-download_labor_summary_xlsx, .st-key-download_labor_summary_pdf) button {{
     background: #ffffff !important;
     border-color: #94a3b8 !important;
     opacity: 1 !important;
 }}
 
-.stApp :is(.st-key-labor_start_analysis, .st-key-labor_clear_analysis,
+.stApp :is(.st-key-labor_edit, .st-key-labor_fields,
+           .st-key-labor_start_analysis, .st-key-labor_clear_analysis,
            .st-key-download_labor_summary_xlsx, .st-key-download_labor_summary_pdf)
            :is(button, button *) {{
     color: #000000 !important;
@@ -899,6 +901,13 @@ footer {{
 .stApp .st-key-labor_start_analysis button:disabled {{
     background: #e2e8f0 !important;
     cursor: not-allowed;
+}}
+
+.stApp .st-key-labor_fields :is(input, textarea) {{
+    background-color: #fff !important;
+    color: #000 !important;
+    -webkit-text-fill-color: #000 !important;
+    caret-color: #000;
 }}
 
 </style>
@@ -1874,10 +1883,11 @@ elif st.session_state.page == "summary":
             import hashlib
             if uploaded_labor_pdf is not None:
                 labor_bytes = uploaded_labor_pdf.getvalue()
-                labor_key = (hashlib.sha256(labor_bytes).hexdigest(), labor_report_date.isoformat(), "ocr-v2")
+                labor_key = (hashlib.sha256(labor_bytes).hexdigest(), labor_report_date.isoformat(), "ocr-v2-edit1")
                 if st.session_state.get("labor_cached_key") != labor_key:
                     st.session_state.pop("labor_cached_digest", None)
                     st.session_state.pop("labor_cached_key", None)
+                    st.session_state.pop("labor_editing", None)
                 if st.button("기사 분석 및 요약 시작", key="labor_start_analysis",
                              disabled=st.session_state.get("labor_cached_key") == labor_key):
                     progress_bar = st.progress(0, text="PDF 분석 준비 중")
@@ -1899,31 +1909,81 @@ elif st.session_state.page == "summary":
                     if st.button("분석 결과 지우기 / 다시 분석 준비", key="labor_clear_analysis"):
                         st.session_state.pop("labor_cached_digest", None)
                         st.session_state.pop("labor_cached_key", None)
+                        st.session_state.pop("labor_editing", None)
                         st.rerun()
                     if digest["article_count"] == 0:
                         st.warning(digest["notice"])
                     else:
-                        st.success(f"요약을 만들었습니다. 기사 {digest['article_count']}건")
+                        if digest.get("revision"):
+                            st.success(f"수정한 요약이 현재 세션에 저장됐습니다. 기사 {digest['article_count']}건")
+                        else:
+                            st.success(f"요약을 만들었습니다. 기사 {digest['article_count']}건")
                         if digest.get("notice"):
                             st.caption(digest["notice"])
-                        st.markdown(digest["preview_html"], unsafe_allow_html=True)
-                        if digest.get("pdf_error"):
-                            st.warning(digest["pdf_error"])
-                        st.download_button(
-                            "📥 요약 엑셀 다운로드",
-                            data=digest["xlsx"],
-                            file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            key="download_labor_summary_xlsx",
-                        )
-                        if digest.get("pdf"):
+                        if st.session_state.get("labor_editing"):
+                            with st.container(key="labor_fields"):
+                                st.markdown("#### 요약 수정")
+                                st.caption("제목과 내용을 수정한 뒤 아래에서 저장하세요. 저장하면 미리보기와 엑셀·PDF에 함께 반영됩니다.")
+                                with st.form("labor_edit_form"):
+                                    edits = []
+                                    category = None
+                                    for n, row in enumerate(digest["articles"], 1):
+                                        if row["category"] != category:
+                                            category = row["category"]
+                                            st.markdown(f"##### {category}")
+                                        title = st.text_input(
+                                            f"{n}. 제목 · PDF {row['pages']}쪽",
+                                            value=row["title"], key=f"labor_title_{n}",
+                                        )
+                                        summary = st.text_area(
+                                            f"{n}. 요약 내용", value=row["summary"],
+                                            key=f"labor_summary_{n}", height=90,
+                                        )
+                                        edits.append((title, summary))
+                                    save_col, cancel_col = st.columns(2)
+                                    with save_col:
+                                        save_edits = st.form_submit_button("수정 내용 저장")
+                                    with cancel_col:
+                                        cancel_edits = st.form_submit_button("수정 취소")
+                                if cancel_edits:
+                                    st.session_state.pop("labor_editing", None)
+                                    st.rerun()
+                                elif save_edits:
+                                    try:
+                                        updated = labor_welfare_summary.apply_edits(
+                                            digest, edits, labor_report_date
+                                        )
+                                    except ValueError as exc:
+                                        st.error(str(exc))
+                                    except Exception as exc:
+                                        st.error(f"수정 내용을 저장하지 못했습니다. 기존 결과는 유지됩니다. {exc}")
+                                    else:
+                                        st.session_state["labor_cached_digest"] = updated
+                                        st.session_state.pop("labor_editing", None)
+                                        st.rerun()
+                        else:
+                            if st.button("요약 수정", key="labor_edit"):
+                                st.session_state["labor_editing"] = True
+                                st.rerun()
+                            st.markdown(digest["preview_html"], unsafe_allow_html=True)
+                            if digest.get("pdf_error"):
+                                st.warning(digest["pdf_error"])
                             st.download_button(
-                                "📥 요약 PDF 다운로드",
-                                data=digest["pdf"],
-                                file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.pdf",
-                                mime="application/pdf",
-                                key="download_labor_summary_pdf",
+                                "📥 요약 엑셀 다운로드",
+                                data=digest["xlsx"],
+                                file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                key="download_labor_summary_xlsx",
                             )
+                            if digest.get("pdf"):
+                                st.download_button(
+                                    "📥 요약 PDF 다운로드",
+                                    data=digest["pdf"],
+                                    file_name=f"근로복지공단_핵심요약_{labor_report_date:%Y%m%d}.pdf",
+                                    mime="application/pdf",
+                                    key="download_labor_summary_pdf",
+                                )
             else:
                 st.session_state.pop("labor_cached_digest", None)
                 st.session_state.pop("labor_cached_key", None)
+                st.session_state.pop("labor_editing", None)
