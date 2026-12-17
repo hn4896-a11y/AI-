@@ -126,6 +126,8 @@ def _report_phrase(t):
     t = re.sub(r"지난 (\d+년)치 맞먹어",r"지난 \1간의 규모와 비슷한 수준",t)
     t = t.replace("전역-경기", "전역과 경기").replace("담합-리베이트","담합·리베이트")
     t = re.sub(r"^(.+?)은 특혜가 아니라 생존의 문제다$",r"\1을 생존의 문제로 봐야 한다는 의견",t)
+    t = re.sub(r"^(.+?)간의 규모와 비슷한 수준$",r"\1간과 비슷한 규모",t)
+    t = re.sub(r"^(.+?) 사용 증가로 임상 근거 확보 필요성 부각$",r"\1 사용 증가, 임상 근거 확보 과제",t)
     return t if t.endswith(("?", "!")) else t+"."
 
 
@@ -230,7 +232,7 @@ def _regions(im):
     index += 1
     if index<len(bands):
         a,b = bands[index]
-        if a-end<=size*.8 and size*.47<=b-a<=size*1.32:
+        if a-end<=size*.8 and size*(.47 if online else .56)<=b-a<=size*1.32:
             end = b
             index += 1
     regions = [(top-3,end+3)]
@@ -329,7 +331,120 @@ def _resource_award(lines):
     return label+" 장관상 수상", outcome+"."
 
 
+def _safety_windows(im):
+    """Locate short lead, inspection result and closing quote in column layouts."""
+    import itertools
+    w,h = im.size
+    head = _regions(im)
+    if not head:
+        return []
+    y0 = head[0][1]+2
+
+    def runs(horizontal, start, stop, lo, hi):
+        def ink(i):
+            box = (lo,i,hi,i+1) if horizontal else (i,lo,i+1,hi)
+            with im.crop(box) as strip:
+                return sum(strip.histogram()[:175])>=2
+        spans = []
+        for dark, group in itertools.groupby(range(start,stop), ink):
+            if dark:
+                row = list(group)
+                if spans and row[0]-spans[-1][1] <= (1 if horizontal else 6):
+                    spans[-1] = (spans[-1][0],row[-1]+1)
+                else:
+                    spans.append((row[0],row[-1]+1))
+        return spans
+
+    cols = [(x,r) for x,r in runs(False,0,w,y0,min(h,y0+170)) if w*.16<r-x<w*.48]
+    if not 2<=len(cols)<=4:
+        return []
+    boxes = []
+    for side,(x,r) in enumerate((cols[0],cols[-1])):
+        rows = []
+        for a,b in runs(True,y0,int(h*.91),x,r):
+            if rows and a-rows[-1][1]>38:
+                break
+            if 4<=b-a<=17:
+                rows.append((a,b))
+        if len(rows)<15:
+            continue
+        if side==0:
+            start = next((i for i in range(1,7) if rows[i][0]-rows[i-1][1]>10),0)
+            groups = [rows[:min(start,4)], rows[start:start+3], rows[-5:]]
+        else:
+            groups = [rows[-6:]]
+        for segment in groups:
+            if segment:
+                boxes.append((max(0,x-3),segment[0][0]-1,min(w,r+3),segment[-1][1]+2))
+    return boxes
+
+
+def _safety_notes(page):
+    from PIL import Image
+    with closing(page.render(scale=1,grayscale=True)) as bm:
+        with bm.to_pil().convert("L") as im:
+            boxes = _safety_windows(im)
+            w,h = im.size
+    if not boxes:
+        return ""
+    pw,ph = page.get_size()
+    tiles = []
+    for x,y,r,b in boxes:
+        crop = (pw*x/w,ph*(1-b/h),pw*(1-r/w),ph*y/h)
+        with closing(page.render(scale=4,crop=crop,grayscale=True)) as bm:
+            tiles.append(bm.to_pil().copy())
+    with Image.new("L",(max(i.width for i in tiles)+24,sum(i.height+32 for i in tiles)),255) as strip:
+        top = 10
+        for tile in tiles:
+            strip.paste(tile,(12,top))
+            top += tile.height+32
+            tile.close()
+        return " ".join(_read_lines(strip))
+
+
+def _safety_brief(article):
+    title = re.sub(r"\s+", "",article["title"])
+    if not re.search(r"안전규칙위반|산업안전보건법위반|안전보건규칙위반",title):
+        return None
+    notes = re.sub(r"\s+",""," ".join(article["decks"]+[article.get("notes","")]))
+    death = re.search(r"(\d+)명사망",title)
+    if not death:
+        return None
+    entity = re.sub(r"(?:[,·…]+|에서)$","",title[:death.start()])
+    if not re.fullmatch(r"[가-힣A-Za-z]{2,18}",entity):
+        return None
+    if entity=="HD현대중":
+        entity="HD현대중공업"
+    period = re.search(r"(\d{1,2})월?[~∼～\-](\d{1,2})월(?:(?:[가-힣]{1,3}|\d+)달사이|사이|동안|간)?(?:노동자|근로자)?(\d+)명",notes)
+    when = ""
+    if period and period[3]==death[1] and all(1<=int(v)<=12 for v in period.groups()[:2]):
+        when = f"{period[1]}~{period[2]}월 "
+    pattern = r"위반(?:무려|사항|총)?([\d,]+)건"
+    counts = {m.replace(",","") for m in re.findall(pattern,title+"|"+notes)}
+    if len(counts)!=1:
+        return None
+    count = next(iter(counts))
+    if not count.isdigit():
+        return None
+    rule = "산업안전보건법" if "산업안전보건법위반" in title+notes else "안전보건규칙" if "안전보건규칙위반" in notes+title else "안전규칙"
+    subject = "노동자 " if "노동자" in notes else ""
+    result = f"{when}{subject}{death[1]}명 사망. "
+    if "특별감독" in notes:
+        result = result.rstrip(". ")+", 특별감독에서 "
+    result += f"{rule} 위반 {int(count):,}건"
+    if "적발" in notes:
+        result += " 적발"
+    result += "."
+    if re.search(r"안전보건관리체계.{0,50}점검.{0,6}(해야|필요)",notes):
+        result += " 현장 안전관리 체계 점검 필요."
+    return entity+" 안전규칙 위반",result
+
+
 def _brief(label, articles):
+    if articles[0]["category"] == CATEGORIES[1]:
+        safety = _safety_brief(articles[0])
+        if safety:
+            return safety
     lines = [t for a in articles for t in [a["title"], *a["decks"]] if t]
     if not lines:
         return None
@@ -350,7 +465,14 @@ def _brief(label, articles):
         if any(_norm(t) in _norm(p) or _similar(t,p)>.52 or
                SequenceMatcher(None,_norm(t),_norm(p)).ratio()>.76 for p in parts):
             continue
-        if parts and (len(t)+len(parts[0])>90 or
+        if len(t)+len(label)>82:
+            clauses = re.split(r"(?<=[.!?])\s+|,\s+", t)
+            short = [c for c in clauses if _complete(c) and len(c)+len(label)<=80
+                     and re.search(r"감소|증가|적발|수상|확대|체결|검토|조사|추진|유출|발표|승인|지원|요구|논의|시행|개최|확정|선정|투입",c)]
+            if short:
+                t = max(short,key=lambda c:(bool(re.search(r"\d",c)),len(c))).rstrip(".")+"."
+        if parts and (len(t)+len(parts[0])+len(label)>78 or
+                      len(re.findall(r"[.!?](?=\s|$)",parts[0]+" "+t))>2 or
                       not re.search(r"\d|검토|논의|촉구|과제|요구|지적|제안|기부|추진|생존|부작용|출시|한 달|확대",t)):
             continue
         parts.append(t)
@@ -383,11 +505,13 @@ def _extract_articles(pdf_bytes, progress=None):
             cat,source = toc[p]
             if progress:
                 progress(n/len(mapping)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
-            title, decks = "", []
+            title, decks, notes = "", [], ""
             if not _complete(_tidy(source)) or cat in CATEGORIES[:4]:
                 page = doc[idx]
                 try:
                     title,decks = _read_head(page)
+                    if cat==CATEGORIES[1] and re.search(r"안전(?:보건)?규칙위반|산업안전보건법위반",_norm(source+title)):
+                        notes = _safety_notes(page)
                 except (ImportError, RuntimeError, OSError, ValueError):
                     failures.append(idx+1)
                 finally:
@@ -396,7 +520,7 @@ def _extract_articles(pdf_bytes, progress=None):
             if not title:
                 failures.append(idx+1)
             if title or decks:
-                records.append(dict(title=title,decks=decks,page=idx+1,category=cat))
+                records.append(dict(title=title,decks=decks,notes=notes,page=idx+1,category=cat))
     finally:
         doc.close()
     if progress:
@@ -691,7 +815,7 @@ def build_digest(pdf_bytes, report_date, progress=None):
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
         "article_count": len(articles),
-        "notice": "목차와 지면 배치를 참고하여 제목·소제목 후보 영역만 OCR하고 주제별로 통합했습니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 제목 판독 또는 분야 확인 실패 페이지: " + ", ".join(map(str, failures)) if failures else "") + "",
+        "notice": "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 제목 판독 또는 분야 확인 실패 페이지: " + ", ".join(map(str, failures)) if failures else "") + "",
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
