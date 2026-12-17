@@ -1,4 +1,4 @@
-"""KDI headline index. Retain every selected source row in workbook order."""
+"""KDI headline index. Keep workbook order within each publication."""
 import hashlib
 import html
 import re
@@ -13,6 +13,22 @@ from reportlab.pdfgen.canvas import Canvas
 
 
 SECTIONS = ("국내", "국제")
+MEDIA_ORDER = (
+    "조선일보", "중앙일보", "동아일보", "경향신문", "한겨레신문",
+    "서울신문", "한국일보", "국민일보", "세계일보", "내일신문",
+    "문화일보", "아시아경제", "헤럴드경제", "한국경제", "매일경제",
+    "서울경제", "머니투데이", "이데일리", "파이낸셜뉴스", "대한경제",
+)
+MEDIA_RANK = {name: rank for rank, name in enumerate(MEDIA_ORDER)}
+MEDIA_RANK["한겨레"] = MEDIA_RANK["한겨레신문"]
+
+
+def media_key(media):
+    name = "".join(media.split()).casefold()
+    if name in MEDIA_RANK:
+        return MEDIA_RANK[name], ""
+    return len(MEDIA_ORDER), name
+
 
 
 def clean(value):
@@ -78,8 +94,13 @@ def group_rows(records):
         title, media = clean(row["기사 제목"]), clean(row["매체명"])
         if not title or not media or row["구분"] not in groups:
             raise ValueError(f"{i}번째 기사의 구분, 매체명, 제목을 확인해 주세요.")
-        groups[row["구분"]].append((f"[{media}] {title}", row["url"]))
-    return {k: v for k, v in groups.items() if v}
+        groups[row["구분"]].append((media, title, row["url"]))
+    # Stable sort preserves the original order of articles from the same outlet.
+    return {
+        name: [(f"[{media}] {title}", url)
+               for media, title, url in sorted(items, key=lambda item: media_key(item[0]))]
+        for name, items in groups.items() if items
+    }
 
 
 def preview(groups):
@@ -186,7 +207,7 @@ def render(st, font_loader):
                 return
             st.session_state["kdi_index_data"] = state
         rows = state["rows"]
-        st.caption("국제·해외·세계·글로벌 카테고리는 국제로 분류합니다. 각 구분 안에서는 엑셀 순서를 유지합니다.")
+        st.caption("국제·해외·세계·글로벌 카테고리는 국제로 분류합니다. 국내·국제별로 지정 매체를 먼저 표시하고 나머지는 가나다순으로 정렬합니다. 같은 매체 안에서는 엑셀 순서를 유지합니다.")
         with st.expander("목차 수정 · 기사 선택"):
             st.caption("포함을 해제하면 해당 기사가 빠집니다. 셀을 수정한 뒤 Enter를 누르면 아래 목차와 다운로드 파일에 반영됩니다.")
             table = [{k:v for k,v in row.items() if k!="url"} for row in rows]
