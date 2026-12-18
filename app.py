@@ -1900,7 +1900,11 @@ elif st.session_state.page == "summary":
             if uploaded_labor_pdf is not None:
                 labor_bytes = uploaded_labor_pdf.getvalue()
                 labor_key = (hashlib.sha256(labor_bytes).hexdigest(), labor_report_date.isoformat(), "ocr-v2-edit1")
-                if st.session_state.get("labor_cached_key") != labor_key:
+                cached_labor = st.session_state.get("labor_cached_digest") or {}
+                outdated_labor = cached_labor.get("engine") != labor_welfare_summary.SUMMARY_ENGINE
+                keep_labor_edits = cached_labor.get("revision") or st.session_state.get("labor_editing")
+                if (st.session_state.get("labor_cached_key") != labor_key
+                        or (outdated_labor and not keep_labor_edits)):
                     st.session_state.pop("labor_cached_digest", None)
                     st.session_state.pop("labor_cached_key", None)
                     st.session_state.pop("labor_editing", None)
@@ -1921,6 +1925,8 @@ elif st.session_state.page == "summary":
                         st.error(f"PDF를 요약하는 중 오류가 발생했습니다: {exc}")
                 digest = st.session_state.get("labor_cached_digest")
                 if digest is not None:
+                    if digest.get("engine") != labor_welfare_summary.SUMMARY_ENGINE:
+                        st.info("이전 버전의 수정 내용을 유지했습니다. 새 방식으로 분석하려면 먼저 수정본을 내려받은 뒤 분석 결과를 지워 주세요.")
                     st.caption("현재 세션에 저장된 분석 결과입니다. 다운로드 시 OCR을 다시 실행하지 않습니다.")
                     if st.button("분석 결과 지우기 / 다시 분석 준비", key="labor_clear_analysis"):
                         st.session_state.pop("labor_cached_digest", None)
