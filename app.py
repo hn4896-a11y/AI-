@@ -1885,6 +1885,11 @@ elif st.session_state.page == "summary":
                 """,
                 unsafe_allow_html=True,
             )
+            def set_labor_cover_date():
+                uploaded = st.session_state.get("labor_pdf_uploader")
+                detected = labor_welfare_summary.cover_date(uploaded.getvalue()) if uploaded is not None else None
+                st.session_state["labor_report_date"] = detected or datetime.now(KST).date()
+
             labor_report_date = st.date_input(
                 "보고일",
                 value=datetime.now(KST).date(),
@@ -1894,6 +1899,7 @@ elif st.session_state.page == "summary":
                 "근로복지공단 스크랩 PDF",
                 type=["pdf"],
                 key="labor_pdf_uploader",
+                on_change=set_labor_cover_date,
             )
 
             import hashlib
