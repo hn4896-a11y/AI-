@@ -449,7 +449,15 @@ def _read_head(page, source):
             break
         if _complete(t) and _valid_deck(t) and _reliable(t,source):
             decks.append(t)
-    return title, decks, (blocks[1] if len(blocks)>1 else []) + _detail_lines(page,extra,w,h)
+    details = (blocks[1] if len(blocks)>1 else []) + _detail_lines(page,extra,w,h)
+    # Re-segment only the small subtitle box if line OCR yielded no text.
+    if not any(len(_norm(line))>=6 for line in details) and (extra or len(regions)>1):
+        x,y,r,b=extra or (0,regions[1][0],w,regions[1][1])
+        pw=page.get_size()[0]
+        with closing(page.render(scale=4,crop=(pw*x/w,ph*(1-b/h),pw*(1-r/w),ph*y/h),grayscale=True)) as bm:
+            with bm.to_pil() as img:
+                details=_read_lines(img,"11")
+    return title, decks, details
 
 
 def _resource_award(lines):
@@ -705,37 +713,183 @@ def _evidence(a):
                 facts.append(f"피해 경험률은 {rates[0][0]}인 이상 사업장 {rates[0][2]}, {rates[1][3]}인 미만 사업장 {rates[1][4]}")
             else:
                 facts.append("사업장 규모가 작을수록 피해 경험 비율이 높음")
-    # For unfamiliar topics retain complete quantitative decks or decisions instead
-    # of copying a rhetorical headline. Never use unanchored body fragments.
-    if (not facts and not _fact(a) and not a["notes"]
-            and not (a["category"]==CATEGORIES[0] and "자원순환" in _norm(" ".join(a["headings"])))):
-        candidates=[]
-        for line in a["details"]:
-            if (not _reliable(line,source) or not _complete(line)
-                    or re.search(r"기자|제공|[<>]|[?]|[=]|연합뉴스|무단|말했다|밝혔다",line)
-                    or not 10<=len(line)<=65):
-                continue
-            if not re.search(r"(?:추진|승인|달성|목표|적발|발표|공개|확대|지원|선정|확정|전환|증가|감소|신설|도입|개최|지급|체결|시행|설립|개선|인상|인하|계획|검토|예정|과태료|접수|인정)$",line):
-                continue
-            if not re.search(r"\d+(?:만|명|건|곳|년|일|월|억|조|%)",line) and not _words(line)&_words(source):
-                continue
-            if not re.search(r"[가-힣]{2,}\s+[가-힣]{2,}",line) or re.search(r"\d+\s+\d+|[,.:]{2,}",line):
-                continue
-            candidates.append(line)
-        if candidates and not a["title"] and a["category"]==CATEGORIES[0] and a["headings"]:
-            heading=_tidy(a["headings"][0])
-            if _complete(heading) and _reliable(heading,source):
-                candidates.sort(key=lambda t:(bool(re.search(r"\d",t)),len(t)),reverse=True)
-                return [heading,candidates[0]]
-        if candidates and a["title"] and len(a["title"])<65:
-            main=re.split(r"…|\.{3,}",a["title"])[0].strip()
-            if not _complete(main) or re.search(r"무슨|얼마나|[?]|좋았을까|못 해|한계|지만|할까|는데|했나|반쪽|지켜라|이젠|가야|집중해야",main):
-                return facts
-            extra=max(candidates,key=lambda t:(bool(re.search(r"\d",t)),len(t)))
-            if _similar(extra,a["title"])<.45 and _norm(extra) not in _norm(a["title"]):
-                facts.extend([_report_phrase(main).rstrip("."),extra])
     return facts
 
+
+# Topic-independent extraction. A deck can describe a beneficiary, time window
+# or comparison without ending in any of the verbs used by a headline.
+_AMOUNT = re.compile(r"\d[\d,.]*(?:\s*[만억조])?\s*(?:개월|시간|개소|퍼센트|만원|명|건|원|곳|개|배|회|톤|세|%|일|월|년|주|가구|곳)")
+_ACTION = re.compile(
+    r"추진|신청|접수|예정|계획|검토|조사|확정|발표|시행|실시|도입|신설|실행|제공|마련|"
+    r"진행|방문|보급|지원|보장|선정|채용|모집|적용|운영|개시|시작|설치|강화|개선|연장|인상|인하|전환|"
+    r"확대|축소|단축|증가|감소|지급|인정|적발|위반|승인|판결|판단|해결|요구|촉구|"
+    r"권고|체결|면제|경감|보상|상향|하향|유예|개편|부담|제외|폐지|발급|공개|전면화|"
+    r"시범|논의|보호|교육|점검|예방|완료|착수|재개|조정|감축|보류|중단|취소|반려|기각")
+_SCOPE = re.compile(r"대상|해당|한정|이하|미만|이상|초과|이내|한도|최대|최소|평균|매월|월별|연간|부터|까지|대비|기준|기간|규모|비율|비중|한시|요건|조건|선착순|전국")
+_UNFINISHED = re.compile(r"(?:에서|으로|위해|하면|지만|대해|통해|밝힌|거나|하고|따라|대한|한다며|관한|있어|관련해|때문에|등|및|하는|대상으로|이라고|라는|에게|까지의|으며|했던|[을를의]|[,·…:~])$")
+_STOP = re.compile(r"저작권|무단|기자\s*[=]|연합뉴스|사진\s*제공|뉴스제보|자료사진|[|@=<>?]|\.{2,}|[ㄱ-ㅎㅏ-ㅣ]")
+
+
+def _same_statement(left, right):
+    a,b=_norm(left),_norm(right)
+    if not a or not b:
+        return False
+    if a in b:
+        return True
+    if re.findall(r"\d+",a) != re.findall(r"\d+",b):
+        return False
+    return SequenceMatcher(None,a,b,autojunk=False).ratio() >= .89
+
+
+def _sentential_unit(line):
+    line=re.sub(r"^.*?기자\s*=\s*", "", line)
+    line=_tidy(line).strip(" .•▷▶-‘’“”\"")
+    line=re.sub(r"(?:이라고|라고|했다고|한다고|할 예정이라고) 밝혔다$",
+                lambda m: {"했다고 밝혔다":"했다","한다고 밝혔다":"한다",
+                           "할 예정이라고 밝혔다":"할 예정"}.get(m[0],""),line)
+    line=re.sub(r"(할 예정이다|할 계획이다)$",lambda m:m[1][:-2],line)
+    line=re.sub(r"(?<=[가-힣])(?:했습니다|합니다|하였다|했다|한다)$","",line)
+    line=re.sub(r"(?<=\d) (년|월|일|명|건)(?=\s|$)",r"\1",line)
+    return line
+
+
+def _supporting_units(article):
+    title=article["title"] or article["source"]
+    source=article["source"]
+    raw=article["details"]
+    # Recover only complete sentences divided by line wrapping; never join
+    # unrelated numeric deck rows or merge fragments from different articles.
+    options=list(raw)
+    for i,line in enumerate(raw[:-1]):
+        if not re.search(r"기자\s*=|(?:으로|위해|대한|을|를|에서|하고|대상으로|부터|에게)$",line):
+            continue
+        for count in (2,3):
+            chunk=raw[i:i+count]
+            if len(chunk)==count and re.search(r"다[.]$",chunk[-1]):
+                options.append(" ".join(chunk))
+                break
+    ranked=[]
+    for pos,raw_line in enumerate(options):
+        for piece in re.split(r"(?<=[.!])\s+|[▶▷■]|…+",raw_line):
+            line=_sentential_unit(piece)
+            if not 7<=len(line)<=74 or _STOP.search(line) or _UNFINISHED.search(line):
+                continue
+            if not _reliable(line,source) or not _complete(line) or _same_statement(line,title):
+                continue
+            if re.search(r"(?:[가-힣] ){3}|(?:^|\s)[가-힣]{12,}|[0-9] [0-9]|기자|무슨|얼마나|좋았을까|[!?]",line):
+                continue
+            if line.count("(")!=line.count(")") or line.count("“")!=line.count("”"):
+                continue
+            numbers=_AMOUNT.findall(line)
+            action=_ACTION.search(line)
+            scope=_SCOPE.search(line)
+            overlap=len(_words(line)&_words(title))
+            if re.search(r"(?:^대비|^[가-힣],|[가-힣]다\s+[가-힣]$|\d$|[가-힣] [한된할]$|[0-9]&|끗|[0-9]인력|[가-힣]은$|[가-힣]는$|[가-힣]이$)",line):
+                continue
+            if not (_ACTION.search(line[-4:]) or re.search(r"(?:까지|부터|상담|무료|대상|가능|필요|예상|전망|규모|수준|혜택|혜택을 받는다|대상자|미만|이상|이하|최초|시점|제한|저조|최대|최소|최고|최저|밑돌아|경감|방침|지적|유지|완화|부과|달성|실형|목표|참여|종료|발생|적용|원|곳|건|개|명|%|한도)$",line)):
+                continue
+            if not (action or (numbers and scope)):
+                continue
+            if not (numbers or scope or overlap or len(_ACTION.findall(line))>=2 or re.search("무료|야간|주말|온라인|방문|상시|신규|일괄",line)):
+                continue
+            if not re.search(r"\s",line) or len(_norm(line))<7:
+                continue
+            # A factual extension must add more than punctuation or a verb ending.
+            if not (_words(line)-_words(title)) and not set(numbers)-set(_AMOUNT.findall(title)):
+                continue
+            score=5*bool(set(numbers)-set(_AMOUNT.findall(title)))+3*bool(action)+2*bool(scope)+min(overlap,3)
+            ranked.append((score,-pos,line))
+    return [t for _,_,t in sorted(ranked, reverse=True)
+            if not any(_norm(t) in _norm(longer) and len(longer)>len(t)
+                       and len(longer)<=64 for _,_,longer in ranked)]
+
+
+def _topic_label(article, default):
+    title=article["title"] or _tidy(article["source"]).rstrip(" .…")
+    chunks=re.split(r"(?:…|\.{2,}|,\s+|[?!])",title)
+    if default and default!=title and default!=article["category"] and len(default)<=24:
+        return default
+    for part in chunks:
+        part=part.strip(" ‘'’\"“”")
+        if (5<=len(part)<=25 and _ACTION.search(part) and not _UNFINISHED.search(part)
+                and _reliable(part,article["source"]) and not re.search(r"다$|할까|왜|어떻게|밝혀|얼마나|을까|지만|가야|에서$|산으로 가는",part)):
+            return part
+    if (_complete(title) and len(title)<=23 and not _STOP.search(title)
+            and not re.search(r"[?…]|을까|논란|얼마나|지켜라|서전",title)):
+        return title
+    words=[w for w in re.findall(r"[가-힣A-Za-z]{2,}",title)
+           if not re.search(r"어떻게|무엇|논란|단독|속보|그런데|드디어",w)]
+    return " ".join(words[:3]) if words else article["category"]
+
+
+def _decisions(article):
+    """Preserve attribution, qualifications and numbers for short decision headlines."""
+    title=article["title"]
+    details=" ".join(article["details"])
+    tight=re.sub(r"\s+","",details)
+    sentence=_report_phrase(title).rstrip(".")
+    if not title or not _reliable(title,article["source"]):
+        return []
+    investment=re.fullmatch(r"(.+?)에 (\d+년간) ([\d,.]+[억조] 원) 투입",sentence)
+    if investment:
+        return [f"{investment[2]} 총 {investment[3]}을 {investment[1]}에 투입"]
+    verdict=re.fullmatch(r"(.+?)\s+([\d,.]+(?:만|억|조) 원)\s*(체불|횡령)한 (.+?) (실형|무죄|유죄)",sentence)
+    if verdict:
+        subject,amount,action,party,outcome=verdict.groups()
+        over="이 넘는" if amount.replace(" ","")+"이넘는" in tight else ""
+        return [f"{party}, {amount}{over} {subject} {action} 혐의로 {outcome} 선고"]
+    if title.endswith(("성과보고회","간담회","설명회","토론회","공청회")):
+        event=re.search(r"(?:(제\d+차)\s*)?([가-힣]+)\s*기\s*본\s*계획\s*\((\d{4}[~∼-]\d{4})\)",details)
+        if event and "공유" in tight and "논의" in tight and event[2] in _norm(title):
+            return [f"{event[1] or ''} {event[2]} 기본계획({event[3]})의 주요 내용 공유 및 발전 방향 논의".strip()]
+    probe=re.fullmatch(r"(.+?), (.+?) 의혹 (.+?) (\d+곳) 조사",sentence)
+    if probe and "현장조사에착수" in tight:
+        return [f"{probe[1]}, {probe[2]} 의혹으로 {probe[3]} {probe[4]}에 대한 현장조사 착수"]
+    issue=re.fullmatch(r"(.+?) 홈페이지 해킹으로 (.+?) 정보 유출",sentence)
+    if issue and "조사하고있다" in tight and "사고경위" in tight:
+        return [f"{issue[1]} 홈페이지 해킹으로 {issue[2]}의 정보가 유출돼 사고 경위 조사 중"]
+    plan=re.fullmatch(r"(.+?), (.+?) (연장|확대|축소|도입|시행) 검토",sentence)
+    if plan:
+        return [f"{plan[1]}, {plan[2]} {plan[3]} 여부 검토 중"]
+    return []
+
+
+def _context_brief(article,label):
+    units=article["units"]
+    if not units:
+        return None
+    title=article["title"] or article["source"]
+    heading=_topic_label(article,label)
+    parts=[]
+    for unit in units:
+        if _same_statement(unit,heading) or any(_same_statement(unit,t) or _same_statement(t,unit) for t in parts):
+            continue
+        if len(unit)+sum(map(len,parts))+len(heading)>94:
+            continue
+        if parts and not (_AMOUNT.search(unit) or _ACTION.search(unit)):
+            continue
+        unit=re.sub(r"^(.*?\d+건) 중 (.+?) 진행 (\d+건)$",r"\1 중 \3에서 \2 진행",unit)
+        unit=unit.replace("정부:국회","정부·국회")
+        parts.append(unit)
+        if len(parts)==2:
+            break
+    if not parts:
+        return None
+    parts.sort(key=lambda t: (0 if t.endswith(("대상","대상자")) else 2 if t.endswith("까지") else 1))
+    converted=_report_phrase(title).rstrip(".")
+    if (len(parts)==1 and not _same_statement(converted,title) and _complete(converted)
+            and _reliable(converted,article["source"]) and len(converted)+len(parts[0])<75
+            and not re.search("얼마나|좋았을까|무슨|했을까|[?]|논이$",converted)):
+        parts.insert(0,converted)
+    # Retain an informative context clause where it adds the actor or action.
+    main=re.split(r"…|\.{3}",title)[0].strip(" ‘'’\"“”")
+    if (len(parts)==1 and heading!=main and len(main)+len(parts[0])+len(heading)<85
+            and _ACTION.search(main) and _complete(main) and _reliable(main,article["source"])
+            and not _STOP.search(main) and not _UNFINISHED.search(main)
+            and not re.search(r"좋았을까|알렸교|논이$|꿀꺽|얼마나|실효성 없어",main)
+            and _similar(main,parts[0])<.36 and _norm(heading) not in _norm(main)):
+        parts.insert(0,_report_phrase(main).rstrip("."))
+    return heading,". ".join(parts)+"."
 
 
 def _from_decks(group, label):
@@ -777,21 +931,26 @@ def _brief(label, articles):
         if safety:
             return safety
     lines = [t for a in articles for t in [a["title"], *a["decks"]] if t]
-    if not lines:
-        return None
     if articles[0]["category"] == CATEGORIES[0]:
         award = _resource_award(lines+articles[0]["headings"])
         if award:
             return award
-    if lines[0].endswith("성과보고회"):
-        return label, lines[0]+" 개최."
+    for item in sorted(articles,key=lambda a:len(a["units"]),reverse=True):
+        result=_context_brief(item,label)
+        if result:
+            articles[:]=[item]
+            return result
+    if not lines:
+        return None
+    # A headline is only sufficient if it can be converted into an
+    # independently useful statement. Never publish it unchanged.
     # Rank facts ahead of quotations and incomplete headlines.
     def priority(line):
         number = bool(re.search(r"\d+(?:건|명|개월|톤|%|억|조|곳)",line))
         outcome = bool(re.search(r"승인|적발|감축|기부|위반|체불|추진|감소|유출|조사|실형|수상|확대",line))
         rhetorical = bool(re.search(r"얼마나|을까|무슨 차이|[?]$",line))
         return (not rhetorical,number and outcome, line==lines[0],number,outcome)
-    ordered = sorted(lines,key=priority,reverse=True)
+    ordered = sorted([a["title"] for a in articles if a["title"]],key=priority,reverse=True)
     parts = []
     for line in ordered:
         if not _reliable(line," ".join(a["source"] for a in articles)):
@@ -801,6 +960,12 @@ def _brief(label, articles):
         if not _complete(line) or (parts and re.search(r"을까|했을까|얼마나|무슨 차이", line)):
             continue
         t = _report_phrase(line)
+        if any(_same_statement(t,a["title"] or a["source"]) for a in articles):
+            item=next(a for a in articles if a["title"]==line)
+            decision=_decisions(item)
+            if not decision:
+                continue
+            t=decision[0]+"."
         if any(_norm(t) in _norm(p) or _similar(t,p)>.52 or
                SequenceMatcher(None,_norm(t),_norm(p)).ratio()>.76 for p in parts):
             continue
@@ -818,11 +983,27 @@ def _brief(label, articles):
         if len(parts)==2:
             break
     if not parts:
+        # A multi-part headline may already contain a concrete change or
+        # deadline. Separate the topic from the evidence, never echo both.
+        for item in articles:
+            title=item["title"]
+            clauses=re.split(r"…|\.{3}|,\s+",title)
+            if len(clauses)!=2:
+                continue
+            topic,claim=map(_tidy,clauses)
+            if (4<=len(topic)<=28 and not _STOP.search(topic) and not _UNFINISHED.search(topic)
+                    and _complete(claim) and _reliable(claim,item["source"])
+                    and _AMOUNT.search(claim) and (_ACTION.search(claim) or _SCOPE.search(claim))
+                    and not _UNFINISHED.search(claim) and not _STOP.search(claim)):
+                articles[:]=[item]
+                return topic,_report_phrase(claim)
         return None
-    if _norm(label)==_norm(parts[0]):
+    if _norm(label)==_norm(parts[0]) or label==articles[0]["title"]:
         label = articles[0]["category"]
     return label, " ".join(parts)
 
+
+SUMMARY_ENGINE = "evidence-v3"
 
 def _extract_articles(pdf_bytes, progress=None):
     import os
@@ -846,7 +1027,7 @@ def _extract_articles(pdf_bytes, progress=None):
             if progress:
                 progress(n/len(mapping)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
             title, decks, notes, details = "", [], "", []
-            if cat in CATEGORIES[4:6] and not any(_norm(k) in _norm(source)
+            if cat in CATEGORIES[4:6] and not _ACTION.search(source) and not any(_norm(k) in _norm(source)
                     for _,keys in TOPICS[CATEGORIES.index(cat)] for k in keys.split()):
                 if not any(k in _norm(source) for k in TERMS[CATEGORIES.index(cat)].split()):
                     continue
@@ -865,7 +1046,8 @@ def _extract_articles(pdf_bytes, progress=None):
             record = dict(source=source,raw=raw_title,details=details,title=title,decks=decks,notes=notes,page=idx+1,
                           category=cat,headings=headings if cat==CATEGORIES[0] else [])
             record["detail"] = _evidence(record)
-            if title or decks or _fact(record) or record["detail"]:
+            record["units"] = _supporting_units(record) if not record["detail"] else []
+            if title or decks or _fact(record) or record["detail"] or record["units"]:
                 records.append(record)
             else:
                 failures.append(idx+1)
@@ -888,12 +1070,14 @@ def _extract_articles(pdf_bytes, progress=None):
             if ci==0 and "산재처리" in norm:
                 label="공단 중점과제" if not any("추진단" in t and "가동" in t for t in headings) else "중점과제 추진단 가동"
             elif ci==0 and headings and re.search("자원순환|재활용|장관상",norm):
-                label = TOPICS[0][0][0]
+                label = "ESG 자원순환·사회공헌"
             elif not weight:
                 label = a["title"] or cat
                 if a["detail"]:
                     label = next((k for k in TERMS[ci].split() if _norm(k) in norm),cat)
-            score=weight+relevance+(24 if a["detail"] else 0)
+            if not weight and a["units"]:
+                label=_topic_label(a,label)
+            score=weight+relevance+(24 if a["detail"] else 8 if a["units"] else 0)
             groups.setdefault(label,[]).append((score,a))
         ranked = []
         for label,items in groups.items():
@@ -1151,8 +1335,9 @@ def render_digest(articles, report_date, failures=(), progress=None):
     """Render the current report without reopening the uploaded PDF or running OCR."""
     if not articles:
         return {
+            "engine": SUMMARY_ENGINE,
             "article_count": 0,
-            "notice": "신뢰할 수 있는 제목을 찾지 못했습니다. PDF 목차와 서버의 한국어 OCR 설치 상태를 확인해 주세요.",
+            "notice": "요약에 필요한 정보를 충분히 읽지 못했습니다. 목차와 소제목이 있는 원본 PDF를 확인해 주세요.",
             "preview_html": "",
             "xlsx": None,
             "pdf": None,
@@ -1182,10 +1367,11 @@ def render_digest(articles, report_date, failures=(), progress=None):
     except Exception as exc:
         pdf_error = f"PDF 생성은 실패했지만 엑셀 파일은 만들었습니다: {exc}"
     return {
+        "engine": SUMMARY_ENGINE,
         "articles": articles,
         "failures": list(failures),
         "article_count": len(articles),
-        "notice": "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실해 제외한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
+        "notice": "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
@@ -1204,6 +1390,7 @@ def apply_edits(digest, edits, report_date):
             raise ValueError(f"{index}번 기사의 제목과 요약을 모두 입력해 주세요.")
         articles.append(dict(article, title=title, summary=summary))
     updated = render_digest(articles, report_date, digest["failures"])
+    updated["engine"] = digest.get("engine", "legacy")
     updated["revision"] = digest.get("revision", 0) + 1
     return updated
 
