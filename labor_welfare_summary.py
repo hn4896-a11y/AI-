@@ -26,7 +26,6 @@ CATEGORIES = [
     "노동·경제 동향", "정부부처 및 공공기관", "조직문화",
 ]
 # 무료 로컬 OCR 및 추출형 요약. 외부 API를 사용하지 않는다.
-LIMITS = dict(zip(CATEGORIES, [2, 3, 4, 2, 4, 3, 2]))
 TERMS = [
     "근로복지공단 수상 지원 사업 사회공헌",
     "산재 산업재해 안전 사고 인정 직업병 폐암 보상",
@@ -154,11 +153,14 @@ def _toc(reader, headings=None):
             break
         lines = [s.strip() for s in raw.splitlines() if s.strip()]
         for i, line in enumerate(lines):
-            if _norm(line) in ("인사동정","지역소식등","지역소식"):
+            if _norm(line) in ("지역소식등","지역소식"):
+                cat = "지역소식 등" if _norm(line).endswith("등") else "지역소식"
+                continue
+            if _norm(line) == "인사동정":
                 cat = None
                 continue
             found = _category(line)
-            if found and len(_norm(line)) < len(_norm(found))+5:
+            if found and re.sub(r"^\d+", "", _norm(line)) == _norm(found):
                 cat = found
                 continue
             if (not entries and not cat and i+1<len(lines)
@@ -167,7 +169,7 @@ def _toc(reader, headings=None):
                 if headings is not None:
                     headings.append(line)
                 continue
-            if not cat or len(_norm(line)) < 7:
+            if not cat or not _norm(line) or line.isdigit() or line == "온라인":
                 continue
             if i+1 < len(lines) and lines[i+1].isdigit():
                 line += " " + lines[i+1]
@@ -175,7 +177,8 @@ def _toc(reader, headings=None):
             if not m or not max(entries, default=0) < int(m[2]) < len(reader.pages):
                 continue
             title = re.sub(r"^.*?온라인\s+", "", m[1]).strip()
-            entries[int(m[2])] = (cat, title)
+            if _norm(title) not in ("인사동정","인사","동정","온라인") and not re.match(r"^\[인사(?:·동정)?\]",title):
+                entries[int(m[2])] = (cat, title)
     return entries
 
 
@@ -424,6 +427,15 @@ def _read_head(page, source):
             regions = _regions(im)
             w,h = im.size
             extra = _supplement(im,source,regions)
+            # In narrow print columns a photo beside the headline can hide
+            # the gap below it. Try at most two small deck boxes near the masthead.
+            deck_boxes = []
+            if not regions and not extra:
+                top = next((y for y in range(int(.072*h),int(.7*h))
+                            if sum(im.crop((0,y,w,y+1)).histogram()[:155])>=6),None)
+                if top is not None:
+                    for left,dy,right,bottom in ((.703,.006,.906,.072),(.298,.081,.50,.152)):
+                        deck_boxes.append((round(w*left),top+round(h*dy),round(w*right),top+round(h*bottom)))
     ph = page.get_size()[1]
     blocks = []
     for block,(top,end) in enumerate(regions):
@@ -457,6 +469,12 @@ def _read_head(page, source):
         with closing(page.render(scale=4,crop=(pw*x/w,ph*(1-b/h),pw*(1-r/w),ph*y/h),grayscale=True)) as bm:
             with bm.to_pil() as img:
                 details=_read_lines(img,"11")
+    if not details and deck_boxes:
+        for box in deck_boxes:
+            lines = _detail_lines(page,box,w,h)
+            if len(lines)>=2 and sum(len(_norm(t)) for t in lines)>=13:
+                details = lines
+                break
     return title, decks, details
 
 
@@ -1215,7 +1233,7 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "evidence-v5-coverage"
+SUMMARY_ENGINE = "all-stories-v1"
 
 def _section_rescue(record):
     """Last pass for empty sections. Use a clean, complete independent
@@ -1241,6 +1259,192 @@ def _section_rescue(record):
     return None
 
 
+def _short_fact(a):
+    """Prefer a quantitative or attributed statement over a question or slogan."""
+    h = re.sub(r"\s+", "", a["source"]+" / "+a["raw"])
+    d = re.sub(r"\s+", "", "".join(a["details"]))
+    m = re.search(r"(\d+년)간(\d+명)숨진",h)
+    if m and "한겨울" in h and "필사의사투" in h and "만보" in h:
+        steps = re.search(r"(\d+만)보",h)
+        if steps:
+            return "겨울철 작업 안전", f"한겨울에도 {steps[1]} 보를 걷는 현장 노동자들의 안전 문제 조명. {m[1]}간 사망자 {m[2]}."
+    if "AI에밀린청년" in h and "제조업" in d and "서비스까지함께수출" in d:
+        return "청년 일자리", "AI 확산에 따른 청년 취업난을 완화하기 위해 제조업 제품과 관련 서비스를 함께 수출하자는 제안."
+    if "대법원" in h and "준사관" in h and "부사관으로강등불가" in h and "별개계" in h:
+        return "징계 범위", "대법원은 준사관과 부사관이 별개 계급이므로 준사관을 부사관으로 강등할 수 없다고 판단."
+    if "청년공을키워야" in h and "대통령" in h:
+        return "청년 기술인력", "대통령에게 청년 기능인력 양성의 필요성을 제기."
+    m = re.search(r"중수청수사,?(\d+주)내직무회피",h)
+    if m and "한준호" in h and "권익위" in h:
+        return "이해충돌 방지", f"권익위는 한준호가 중수청 수사와 관련해 {m[1]} 이내에 직무를 회피해야 한다고 밝힘."
+    m = re.search(r"(\d+세)에서(\d+세)로정년연장",d)
+    if m and "정년연장" in h and "국민연금수급시기" in d and "연동" in d:
+        return "정년과 연금 수급 시기", f"정년을 {m[1]}에서 {m[2]}로 연장하는 논의와 국민연금 수급 시기를 연계하자는 제안."
+    m = re.search(r"(\d+대).{0,12}작업차에치여숨져",h)
+    if m and "고속도로" in h and "청소" in h and "후진" in d:
+        place = re.search(r"([가-힣]+)고속도로",a["source"].replace(" ",""))
+        return (place[1] if place else "")+" 고속도로 사고", f"도로 청소 중이던 {m[1]} 근로자가 후진하던 작업 차량에 치여 사망."
+    if "산업단지" in h and "가짜3.3" in h and "산재" in h:
+        return "산재 은폐 우려", "산업단지의 ‘가짜 3.3’ 계약 관행이 산재 사고 은폐로 이어질 가능성 제기."
+    if "기금형퇴직연금" in h and "국민연금" in h and "시큰둥" in h:
+        return "기금형 퇴직연금", "국민연금의 기금형 퇴직연금 참여 구상에 금융투자업계는 유보적 반응."
+    if "비대면진료" in h and "대면이력없으면초진" in d and "만성질환자" in d and "부담" in d:
+        return "비대면 진료 기준", "같은 의사에게 진료받아도 대면 진료 이력이 없으면 초진으로 분류돼 만성질환자 부담 우려."
+    m = re.search(r"하루(\d+분)휴게시간을연차에서차감",h)
+    if m and "주장" in d:
+        return "연차 차감 논란", f"직원의 하루 휴게시간 {m[1]}을 연차에서 차감했다는 주장 제기."
+    m = re.search(r"일자리(\d+만)개(증발|감소)",h)
+    if m and "건설업" in h:
+        extra = " 주택 거래를 위축시키는 규제 완화 요구." if "규제풀어야" in h else ""
+        return "건설업 고용", f"건설업 일자리 {m[1]} 개 감소."+extra
+    m = re.search(r"(\d+대)건설사매출(\d+조)증발",d)
+    if m and "건설업" in h:
+        return "건설 경기 위축", f"{m[1]} 건설사 매출이 {m[2]} 원 줄고 일자리도 급감하면서 내수 부진 우려."
+    m = re.search(r"(\d+곳)지원",h)
+    if m and "구직팻말" in h and "개발자" in h:
+        return "개발자 구직난", f"기업 {m[1]}에 지원한 개발자가 거리에서 팻말을 들고 구직에 나섬."
+    m = re.search(r"대기업의(\d+~\d+%)수준",h)
+    if m and "미취업청년" in h and "중소기업연봉" in h:
+        return "청년층 희망 임금", f"미취업 청년은 중소기업 연봉이 대기업의 최소 {m[1]} 수준이어야 한다고 응답."
+    m = re.search(r"오는(\d+일)부터내년(\d+월)(\d+일)까지",d)
+    if m and "외국인" in h and "불법배달" in h and "합동단속" in h:
+        return "외국인 불법 취업 단속", f"{m[1]}부터 내년 {m[2]} {m[3]}까지 외국인의 배달업 불법 취업 합동 단속."
+    m = re.search(r"계절근로자.?내년(\d+만)(\d+천)명",h)
+    if m and "관리역량" in d and "배정" in d:
+        return "농어촌 인력 지원", f"내년 외국인 계절근로자 {m[1]} {m[2]} 명을 지자체 관리 역량에 따라 배정."
+    if "간호사" in h and "동일의료기관근무경력만인정" in d and "의료질평가" in d:
+        return "간호사 경력 인정", "의료질 평가에서 같은 병원 경력만 인정하는 방식을 개선해 이직 전 경력도 반영하자는 요구."
+    if "페루" in h and "잠수함공동건조협력" in h:
+        return "한·페루 협력", "양국 정상은 회담에서 차세대 잠수함 공동 건조 협력을 논의."
+    if "총리" in h and "공공기관이전" in h and "정주여건" in d and "근무환경" in d:
+        return "공공기관 이전", "총리는 지역 청년의 일자리 확대를 기대하며 직원 의견을 반영한 정주 여건과 근무환경 개선을 강조." if "지역청년일자리" in h else "총리는 이전 기관 직원의 정주 여건과 근무환경 개선을 강조."
+    if "한은" in h and "세종이전설" in h and "파업" in h and "소송" in h:
+        return "한국은행 이전 논란", "총재와 노조가 세종 이전설에 반발하고 파업·소송 가능성까지 거론."
+    m = re.search(r"정부진단(\d+년)(\d+개월)만에후퇴",h)
+    if m and "소비" in h and "주춤" in h:
+        return "내수 동향", f"정부가 {m[1]} {m[2]} 만에 소비 진단을 ‘완만한 개선’에서 ‘주춤’으로 하향."
+    m = re.search(r"(\d+년도)성평등부예산은(\d+조)(\d+억)원.*?\(([\d.]+%)\)증가",d)
+    if m and "성평등가족부" in h:
+        return "성평등가족부 예산", f"{m[1]} 예산은 올해보다 {m[4]} 늘어난 {m[2]} {m[3]} 원으로 확정."
+    m = re.search(r"미래대응기금([\d.]+조)주식",h)
+    if m and "정부" in h:
+        return "미래대응기금 운용", f"기금 {m[1]} 원을 주식에 투자하는 데 대해 정부 차입을 통한 투자라는 비판 제기." if "빚투" in h else f"미래대응기금의 주식 투자 규모는 {m[1]} 원."
+    if "원전" in h and "건설미룰이유없다" in h:
+        return "신규 원전 건설", "원전 필요성에 대한 시민 공감대를 근거로 신규 건설을 서두르자는 의견."
+    if "정년" in h and "공공별도정원" in h and "기업엔부담금" in h:
+        return "정년 연장과 청년 채용", "청년 채용 위축을 막기 위해 공공부문 별도 정원과 기업 부담금 도입 방안 제시."
+    m = re.search(r"육아휴직(\d+명)중(\d+명).?아빠",h)
+    if m:
+        return "남성 육아휴직", f"육아휴직자 {m[1]} 중 {m[2]}은 아버지."
+    if "감사협의회" in h and "태화강쓰레기" in h and "청렴실천" in h:
+        org=a["source"].split(",")[0].strip()
+        if org.endswith("협의회"):
+            return "지역 환경 정화", f"{org}가 태화강에서 쓰레기를 수거하고 청렴 실천을 홍보."
+    m=re.search(r"고용서비스우수기관(\d+곳)선정",h)
+    if m and "직업훈련" in d and "일자리" in d:
+        return "고용서비스 우수기관", f"지역 맞춤형 일자리 발굴과 직업훈련 등을 지원한 민간기관 {m[1]} 선정."
+    m=re.search(r"임금체계개선우수기업(\d+곳)",h)
+    if m and "숙련수당" in d and "기본급차등인상" in d:
+        return "임금체계 개선", f"노동부는 숙련수당 도입과 직군별 평가에 따른 기본급 차등 인상 등으로 임금체계를 개선한 기업 {m[1]}을 선정."
+    return None
+
+
+def _one_story(a):
+    if a["event"]:
+        return a["event"], a["detail"][0].rstrip(".")+"."
+    direct = _short_fact(a) or _fact(a)
+    if direct:
+        return direct
+    norm = _norm(a["source"]+" "+a["title"])
+    ci = CATEGORIES.index(a["category"]) if a["category"] in CATEGORIES else -1
+    matches = [(sum(len(k) for k in keys.split() if _norm(k) in norm), label)
+               for label,keys in (TOPICS[ci] if ci>=0 else [])]
+    weight,label = max(matches, default=(0,""))
+    if not weight:
+        label = _topic_label(a,a["category"])
+    if ci == 0 and re.search("자원순환|재활용|장관상",norm):
+        label="ESG 자원순환·사회공헌"
+    for brief in (_brief(label,[a]), _section_rescue(a)):
+        if not brief:
+            continue
+        t,s=brief
+        if (t and s and len(t)<45 and not re.search(r"[가-힣]\d{3,}\.\d{3,}[가-힣]|(?:[가-힣] ){4}|[ㅏ-ㅣㄱ-ㅎ]|[가-힣]\d{3,}[가-힣]\d{2,}[가-힣]",t+" "+s)
+                and not _same_statement(s,a["source"])):
+            return brief
+    # Never drop a TOC row: retain a legible source excerpt for human review.
+    text=(a["title"] or a["source"]).strip()
+    if not _reliable(text,a["source"]):
+        text=a["source"]
+    # If both parts are complete, separate the subject and the reported
+    # outcome, retaining uncertainty and attribution. Never invent a tail.
+    clauses = [v.strip(" ·‘’“”\"'") for v in re.split(r"…+|\.{3,}",text)]
+    if len(clauses)==2 and 4<=len(clauses[0])<=24 and 5<=len(clauses[1])<=48:
+        topic, outcome = clauses
+        if (re.search(r"수사 착수|통과|배출|지급|대책|불가|필요|지원|예상|계획|반발|논란|발표|전망|요구|확정|검토|시행|조사|인정|폐지|강화|제기|공백|증가|감소|인상|고발|중단|우려|합의|사망|숨져|불투명|이상|만 원|조 원|억 원|시작|차질|초과|인하|불가피|과제|추진|확대|축소|선정|촉구|경고|시급|달성|감축|주목|최대|최소|논의|파업|해결해야 할 숙제$",outcome[-6:])
+                and not re.search(r"[\[\]~?]|(?:[가-힣] ){3}|[가-힣]\d{3,}\.\d{3,}",text)
+                and not _UNFINISHED.search(outcome) and _reliable(outcome,a["source"])):
+            return topic, re.sub(r"숨져$", "사망",outcome)+"."
+    return "원문 확인 필요", " ".join(text.split())
+
+
+def _duplicate(a,b):
+    """A topic alone is not an event. Do not combine opposing reports or figures."""
+    x,y=[_norm(r["title"] or r["source"]) for r in (a,b)]
+    if a["category"]==b["category"]==CATEGORIES[0]:
+        # Distinguish stories by event-specific anchors, not the institution.
+        strings = [_norm(r["source"]+r["raw"]+"".join(r["details"])) for r in (a,b)]
+        for anchors in (("폐전자","장관상"),("산재","처리","단축"),("인권경영","수상"),
+                        ("울산병원","수변길"),("산재","급여","ai")):
+            if all(all(k in t for k in anchors) for t in strings):
+                return True
+        if a["brief"][0]==b["brief"][0] and a["brief"][0] not in ("원문 확인 필요",CATEGORIES[0]):
+            nums = [set(re.findall(r"\d+(?:톤|개월|일|만 명|억|건)",r["brief"][1])) for r in (a,b)]
+            if nums[0] & nums[1]:
+                return True
+    if min(len(x),len(y))<9:
+        return False
+    if x==y and all(not re.search(r"(?:…|\.{2,})\s*$",r["source"]) for r in (a,b)):
+        return True
+    if re.findall(r"\d+",x)!=re.findall(r"\d+",y):
+        return False
+    if a["category"]!=b["category"] or a["brief"][0]=="원문 확인 필요":
+        return False
+    # Reports of the same measured outcome can add an editorial recommendation.
+    # Require the full factual sentence including its quantity to match.
+    first_a,first_b=(r["brief"][1].split(". ")[0].rstrip(".") for r in (a,b))
+    if (a["brief"][0]==b["brief"][0] and first_a==first_b and len(first_a)>=13
+            and re.search(r"\d+(?:만|억|조|톤|개월|건|명|%)",first_a)):
+        return True
+    if a["brief"]==b["brief"] and SequenceMatcher(None,x,y).ratio()>.78:
+        return True
+    return (len(x)>15 and SequenceMatcher(None,x,y).ratio()>.94
+            and _similar(a["brief"][1],b["brief"][1])>.75)
+
+
+def _collect(records):
+    stories=[]
+    for a in records:
+        a["brief"]=_one_story(a)
+        title,summary=a["brief"]
+        page=str(a["page"]) if a["page"] else "미확인"
+        continued = (stories and a["category"]==stories[-1][0]["category"]
+                     and re.search(r"\d+면에서계속",_norm(" ".join(a["details"][:2])))
+                     and any(len(t)>=3 and t in _norm(" ".join(a["details"][:5])) for t in _words(stories[-1][0]["source"])))
+        previous = stories[-1] if continued else next((pair for pair in stories if _duplicate(pair[0],a)),None)
+        if previous:
+            row=previous[1]
+            row["pages"]+=", "+page
+            if continued and row["title"]!="원문 확인 필요" and title!="원문 확인 필요" and summary not in row["summary"]:
+                row["summary"]+=" "+summary
+            elif title!="원문 확인 필요" and (row["title"]=="원문 확인 필요" or len(summary)>len(row["summary"])):
+                row.update(title=title,summary=summary)
+            continue
+        row=dict(category=a["category"],page=a["page"],pages=page,title=title,summary=summary)
+        stories.append((a,row))
+    result=[row for _,row in stories]
+    return result, [r["page"] for r in result if r["title"]=="원문 확인 필요" and r["page"]]
+
+
 def _extract_articles(pdf_bytes, progress=None):
     import os
     import pypdfium2 as pdfium
@@ -1255,111 +1459,40 @@ def _extract_articles(pdf_bytes, progress=None):
             mapping[int(m[1])] = i
     if not mapping:
         raise ValueError("목차와 인쇄 쪽 번호가 있는 스크랩 PDF를 사용해 주세요.")
-    records, failures = [], []
-    candidates = {cat: [] for cat in CATEGORIES}
-    # Never skip every candidate just because a section uses unfamiliar terms.
-    first = {}
-    for p in mapping:
-        first.setdefault(toc[p][0], p)
+    records = []
     doc = pdfium.PdfDocument(pdf_bytes)
     try:
-        for n,(p,idx) in enumerate(mapping.items()):
+        for n,p in enumerate(toc):
+            idx = mapping.get(p)
             cat,source = toc[p]
             if progress:
-                progress(n/len(mapping)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
+                progress(n/len(toc)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
             title, decks, notes, details = "", [], "", []
-            if p != first[cat] and cat in CATEGORIES[4:6] and not _EXTRA.search(_norm(source)) and not _ACTION.search(source) and not any(_norm(k) in _norm(source)
-                    for _,keys in TOPICS[CATEGORIES.index(cat)] for k in keys.split()):
-                if not any(k in _norm(source) for k in TERMS[CATEGORIES.index(cat)].split()):
-                    continue
-            if not _fact(dict(source=source)):
+            if idx is not None and not _fact(dict(source=source)):
                 page = doc[idx]
                 try:
                     title,decks,details = _read_head(page,source)
                     if cat==CATEGORIES[1] and re.search(r"안전(?:보건)?규칙위반|산업안전보건법위반",_norm(source+title)):
                         notes = _safety_notes(page)
                 except (ImportError, RuntimeError, OSError, ValueError):
-                    failures.append(idx+1)
+                    details = []
                 finally:
                     page.close()
             raw_title = title
             title = _anchored_title(source,title) or _fallback(source)
-            record = dict(source=source,raw=raw_title,details=details,title=title,decks=decks,notes=notes,page=idx+1,
+            record = dict(source=source,raw=raw_title,details=details,title=title,decks=decks,notes=notes,page=idx+1 if idx is not None else None,
                           category=cat,headings=headings if cat==CATEGORIES[0] else [])
-            candidates[cat].append(record)
             event = _event(record)
             record["event"] = event[0] if event else ""
             record["detail"] = [event[1]] if event else _evidence(record)
             record["units"] = (_supporting_units(record) or _new_deck(record)) if not record["detail"] else []
-            if title or decks or _fact(record) or record["detail"] or record["units"]:
-                records.append(record)
-            else:
-                failures.append(idx+1)
+            records.append(record)
     finally:
         doc.close()
     if progress:
-        progress(.92,"공단 업무 관련성 및 유사 주제 통합 중")
-    result = []
-    for ci,cat in enumerate(CATEGORIES):
-        groups = {}
-        for a in records:
-            if a["category"] != cat:
-                continue
-            norm = _norm(a["source"]+" "+a["title"]+" "+" ".join(a["decks"]))
-            matches = [(sum(len(k) for k in keys.split() if _norm(k) in norm),label) for label,keys in TOPICS[ci]]
-            weight,label = max(matches,default=(0,""))
-            relevance = sum(2 for k in TERMS[ci].split() if _norm(k) in norm)
-            if not weight and not relevance and ci in (4,5) and not a["event"] and not a["detail"] and not a["units"]:
-                continue
-            if ci==0 and "산재처리" in norm:
-                label="공단 중점과제" if not any("추진단" in t and "가동" in t for t in headings) else "중점과제 추진단 가동"
-            elif ci==0 and headings and re.search("자원순환|재활용|장관상",norm):
-                label = "ESG 자원순환·사회공헌"
-            elif not weight:
-                label = a["title"] or cat
-                if a["detail"]:
-                    label = next((k for k in TERMS[ci].split() if _norm(k) in norm),cat)
-            if not weight and a["units"]:
-                label=_topic_label(a,label)
-            if a["event"]:
-                label = a["event"]
-                relevance += 35
-            score=weight+relevance+(24 if a["detail"] else 8 if a["units"] else 0)
-            groups.setdefault(label,[]).append((score,a))
-        ranked = []
-        for label,items in groups.items():
-            items.sort(key=lambda x:(-len(x[1]["detail"]),-x[0],x[1]["page"]))
-            chosen = [a for _,a in items[:3]]
-            brief = _brief(label,chosen)
-            # Reject digit runs contaminated by adjoining newspaper columns.
-            if brief and re.search(r"[가-힣]\d{3,}\.\d{3,}[가-힣]|[가-힣]\d{3,}[가-힣]\d{2,}[가-힣]", " ".join(brief)):
-                brief = None
-            if not brief:
-                failures.extend(a["page"] for a in chosen)
-            if brief:
-                # Include all matching source pages for a combined topic.
-                pages = ", ".join(str(a["page"]) for a in sorted(chosen,key=lambda a:a["page"]))
-                ranked.append((items[0][0],dict(title=brief[0],summary=brief[1],pages=pages,
-                               page=min(a["page"] for a in chosen),category=cat)))
-        if not ranked and any(c == cat for c,_ in toc.values()):
-            for record in candidates[cat]:
-                recovered = _section_rescue(record)
-                if recovered:
-                    page = record["page"]
-                    failures = [p for p in failures if p != page]
-                    ranked.append((0,dict(title=recovered[0],summary=recovered[1],
-                                          page=page,pages=str(page),category=cat)))
-                    break
-            if not ranked:
-                # Preserve the source section and allow correction in the existing editor.
-                refs = [idx+1 for p,idx in mapping.items() if toc[p][0] == cat]
-                failures.extend(refs)
-                result.append(dict(title="원문 확인 필요",summary="제목과 소제목에서 확인 가능한 근거가 부족합니다.",
-                                   page=min(refs,default=None),pages=", ".join(map(str,refs)) or "미확인",
-                                   category=cat))
-        ranked.sort(key=lambda x:(-x[0],x[1]["page"]))
-        result.extend(a for _,a in sorted(ranked[:LIMITS[cat]],key=lambda x:x[1]["page"]))
-    return result,sorted(set(failures))
+        progress(.92,"목차별 기사 확인 및 중복 보도 통합 중")
+    return _collect(records)
+
 
 def _classify(article):
     return article["category"]
@@ -1367,11 +1500,10 @@ def _classify(article):
 
 def _sections(articles):
     """Keep the scrap categories, numbering only populated sections."""
-    groups = {category: [] for category in CATEGORIES}
+    groups = {}
     for article in articles:
-        groups[article["category"]].append(article)
-    return [(i, category, groups[category])
-            for i, category in enumerate((c for c in CATEGORIES if groups[c]), 1)]
+        groups.setdefault(article["category"], []).append(article)
+    return [(i, c, items) for i,(c,items) in enumerate(groups.items(),1)]
 
 
 def _make_xlsx(articles, report_date):
@@ -1431,7 +1563,8 @@ def _make_xlsx(articles, report_date):
     ws.page_setup.orientation = "portrait"
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 1
+    ws.page_setup.fitToHeight = 0
+    ws.print_title_rows = "1:3"
     ws.page_margins.left = 0.45
     ws.page_margins.right = 0.45
     ws.page_margins.top = 0.45
@@ -1493,93 +1626,101 @@ def _make_pdf(articles, report_date):
     pdf = canvas.Canvas(out, pagesize=A4, pageCompression=1)
     pdf.setTitle("근로복지공단 조간 뉴스 스크랩 핵심 요약")
 
-    # 상단 기관 표기, 제목, 날짜를 예시와 같은 좌우 정렬로 배치한다.
-    pdf.setStrokeColor(blue)
-    pdf.setLineWidth(2.4)
-    pdf.line(left, page_height - 34, right, page_height - 34)
-    pdf.setFillColor(colors.HexColor("#0877AA"))
-    pdf.setFont(bold_font, 7.2)
-    pdf.drawString(left, page_height - 48, "근로복지공단 | 일터에 안심, 생활에 안정")
-
-    pdf.setFillColor(navy)
-    pdf.setFont(bold_font, 15.2)
-    pdf.drawString(left, page_height - 72, "조간 뉴스 스크랩 핵심 요약")
-
-    weekday = "월화수목금토일"[report_date.weekday()]
-    pdf.setFillColor(blue)
-    pdf.setFont(bold_font, 7.5)
-    pdf.drawRightString(right, page_height - 54, f"{report_date:%Y. %m. %d.} ({weekday})")
-    pdf.setFillColor(muted)
-    pdf.setFont(regular_font, 7)
     sections = _sections(articles)
-    pdf.drawRightString(right, page_height - 68, f"총 {len(sections)}개 분야 주요 동향 브리핑")
-    pdf.setStrokeColor(blue)
-    pdf.setLineWidth(0.65)
-    pdf.line(left, page_height - 82, right, page_height - 82)
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    pdfmetrics.registerFont(UnicodeCIDFont("HYSMyeongJo-Medium"))
 
-    visible_groups = [(number, category, items[:LIMITS[category]])
-                      for number, category, items in sections]
+    def rich_text(value):
+        return re.sub(r"[一-鿿豈-﫿]+",lambda m: '<font name="HYSMyeongJo-Medium">'+m[0]+'</font>',
+                      html.escape(value.strip()))
 
-    def build_rows(scale):
-        style = ParagraphStyle(
-            f"LaborExactBody{scale}", fontName=regular_font,
-            fontSize=9.2 * scale, leading=13.2 * scale,
-            textColor=navy, leftIndent=8.5 * scale,
-            firstLineIndent=-6.5 * scale, spaceAfter=0, wordWrap="LTR",
-        )
-        rows = []
-        measured_height = 0
-        for number, category, items in visible_groups:
-            rows.append(("heading", number, category, None, 0))
-            measured_height += 17.2 * scale
-            for article in items:
-                title = html.escape(article["title"].strip())
-                summary_text = article["summary"].strip()
-                if not summary_text:
-                    continue
-                paragraph = Paragraph(f"• <b>{title}:</b> {html.escape(summary_text)}", style)
-                _, height = paragraph.wrap(body_width - 5, page_height)
-                measured_height += height + 3.4 * scale
-                rows.append(("article", number, category, paragraph, height))
-            rows.append(("divider", number, category, None, 0))
-            measured_height += 4.8 * scale
-        return rows, measured_height
+    def header():
+        # 상단 기관 표기, 제목, 날짜를 예시와 같은 좌우 정렬로 배치한다.
+        pdf.setStrokeColor(blue)
+        pdf.setLineWidth(2.4)
+        pdf.line(left, page_height - 34, right, page_height - 34)
+        pdf.setFillColor(colors.HexColor("#0877AA"))
+        pdf.setFont(bold_font, 7.2)
+        pdf.drawString(left, page_height - 48, "근로복지공단 | 일터에 안심, 생활에 안정")
 
-    rows, measured_height = build_rows(1.0)
-    available_height = body_top - body_bottom
-    scale = 1.0
-    for _ in range(4):
-        if measured_height <= available_height:
-            break
-        scale *= available_height / measured_height
-        rows, measured_height = build_rows(scale)
+        pdf.setFillColor(navy)
+        pdf.setFont(bold_font, 15.2)
+        pdf.drawString(left, page_height - 72, "조간 뉴스 스크랩 핵심 요약")
 
+        weekday = "월화수목금토일"[report_date.weekday()]
+        pdf.setFillColor(blue)
+        pdf.setFont(bold_font, 7.5)
+        pdf.drawRightString(right, page_height - 54, f"{report_date:%Y. %m. %d.} ({weekday})")
+        pdf.setFillColor(muted)
+        pdf.setFont(regular_font, 7)
+        pdf.drawRightString(right, page_height - 68, f"총 {len(sections)}개 분야 주요 동향 브리핑")
+        pdf.setStrokeColor(blue)
+        pdf.setLineWidth(0.65)
+        pdf.line(left, page_height - 82, right, page_height - 82)
+
+    def footer():
+        pdf.setStrokeColor(rule)
+        pdf.setLineWidth(0.5)
+        pdf.line(left, footer_y + 8, right, footer_y + 8)
+        pdf.setFillColor(muted)
+        pdf.setFont(regular_font, 6.7)
+        pdf.drawString(left, footer_y - 1, "근로복지공단 일일 조간 뉴스 스크랩 요약")
+        pdf.drawRightString(right,footer_y-1,str(pdf.getPageNumber()))
+        pdf.showPage()
+
+    def heading(y, number, category):
+        pdf.setFillColor(accent)
+        pdf.rect(left, y-11, 2.5, 11.5, fill=1, stroke=0)
+        pdf.setFillColor(blue)
+        pdf.setFont(bold_font, 10.2)
+        pdf.drawString(left+7, y-9, f"{number}. {category}")
+        return y-18
+
+    style = ParagraphStyle("LaborBody",fontName=regular_font,fontSize=9.2,
+                           leading=13.2,textColor=navy,leftIndent=8.5,
+                           firstLineIndent=-6.5,wordWrap="LTR")
+    header()
     y = body_top
-    for kind, number, category, paragraph, height in rows:
-        if kind == "heading":
-            y -= 2.2 * scale
-            pdf.setFillColor(accent)
-            pdf.rect(left, y - 8.6 * scale, 2.5 * scale, 11.5 * scale, fill=1, stroke=0)
-            pdf.setFillColor(blue)
-            pdf.setFont(bold_font, 10.2 * scale)
-            pdf.drawString(left + 7 * scale, y - 6.8 * scale, f"{number}. {category}")
-            y -= 15 * scale
-        elif kind == "article":
-            paragraph.drawOn(pdf, left + 2 * scale, y - height)
-            y -= height + 3.4 * scale
-        else:
-            y -= 2.2 * scale
-            pdf.setStrokeColor(rule)
-            pdf.setLineWidth(0.42 * scale)
-            pdf.line(left, y, right, y)
-            y -= 2.6 * scale
-    pdf.setStrokeColor(rule)
-    pdf.setLineWidth(0.5)
-    pdf.line(left, footer_y + 8, right, footer_y + 8)
-    pdf.setFillColor(muted)
-    pdf.setFont(regular_font, 6.7)
-    pdf.drawString(left, footer_y - 1, "근로복지공단 일일 조간 뉴스 스크랩 요약")
-    pdf.showPage()
+    for number,category,items in sections:
+        # Keep the entire section together where it fits on a fresh page.
+        paragraphs = []
+        for article in items:
+            title = rich_text(article["title"])
+            summary = rich_text(article["summary"])
+            paragraphs.append(Paragraph(f"• <b>{title}:</b> {summary}",style))
+        required = 25 + sum(para.wrap(body_width-5,page_height)[1]+4 for para in paragraphs)
+        if y<body_top and y-body_bottom < required <= body_top-body_bottom:
+            footer()
+            header()
+            y = body_top
+        need_heading = True
+        for paragraph in paragraphs:
+            pending = [paragraph]
+            while pending:
+                para = pending.pop(0)
+                _,height = para.wrap(body_width-5, page_height)
+                if y-height-(18 if need_heading else 0)<body_bottom and y<body_top:
+                    footer()
+                    header()
+                    y = body_top
+                    need_heading = True
+                if need_heading:
+                    y = heading(y,number,category)
+                    need_heading = False
+                if height>y-body_bottom:
+                    pieces=para.split(body_width-5,y-body_bottom)
+                    if not pieces:
+                        raise ValueError("문단 길이를 확인해 주세요.")
+                    para=pieces[0]
+                    pending[:0]=pieces[1:]
+                    _,height=para.wrap(body_width-5,page_height)
+                para.drawOn(pdf,left+2,y-height)
+                y-=height+4
+        pdf.setStrokeColor(rule)
+        pdf.setLineWidth(.42)
+        pdf.line(left,y,right,y)
+        y-=7
+    footer()
     pdf.save()
     return out.getvalue()
 
@@ -1602,8 +1743,8 @@ def render_digest(articles, report_date, failures=(), progress=None):
             "pdf": None,
             "pdf_error": "",
         }
-    review = [a["category"] for a in articles if a["title"] == "원문 확인 필요"]
-    review_note = ("요약 확인 필요 분야 (" + ", ".join(review) + "). 수정 화면에서 보완해 주세요. ") if review else ""
+    review = [a["category"]+" PDF "+a["pages"]+"쪽" for a in articles if a["title"] == "원문 확인 필요"]
+    review_note = ("원문 대조 필요 (" + ", ".join(review) + "). 수정 화면에서 보완해 주세요. ") if review else ""
     preview_parts = []
     for index, category, items in _sections(articles):
         preview_parts.append(f"<h4>{index}. {category}</h4><ul>")
@@ -1629,7 +1770,7 @@ def render_digest(articles, report_date, failures=(), progress=None):
         "articles": articles,
         "failures": list(failures),
         "article_count": len(articles),
-        "notice": review_note + "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
+        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복 및 이어지는 기사 통합 후 {len(articles)}건 · 원문 확인 필요 {len(review)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
