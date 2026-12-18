@@ -1174,7 +1174,7 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "evidence-v4"
+SUMMARY_ENGINE = "evidence-v4-sections"
 
 def _extract_articles(pdf_bytes, progress=None):
     import os
@@ -1275,6 +1275,15 @@ def _classify(article):
     return article["category"]
 
 
+def _sections(articles):
+    """Keep the scrap categories, numbering only populated sections."""
+    groups = {category: [] for category in CATEGORIES}
+    for article in articles:
+        groups[article["category"]].append(article)
+    return [(i, category, groups[category])
+            for i, category in enumerate((c for c in CATEGORIES if groups[c]), 1)]
+
+
 def _make_xlsx(articles, report_date):
     wb = Workbook()
     ws = wb.active
@@ -1298,10 +1307,7 @@ def _make_xlsx(articles, report_date):
     thin = Side(style="thin", color="CAD8E8")
     current_row = 4
 
-    for section_no, category in enumerate(CATEGORIES, start=1):
-        section_articles = [a for a in articles if a.get("category") == category]
-        if not section_articles:
-            continue
+    for section_no, category, section_articles in _sections(articles):
         ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=4)
         heading = ws.cell(current_row, 1, f"{section_no}. {category}")
         heading.font = Font(name="맑은 고딕", size=11, bold=True, color="075EAA")
@@ -1415,27 +1421,14 @@ def _make_pdf(articles, report_date):
     pdf.drawRightString(right, page_height - 54, f"{report_date:%Y. %m. %d.} ({weekday})")
     pdf.setFillColor(muted)
     pdf.setFont(regular_font, 7)
-    pdf.drawRightString(right, page_height - 68, "총 7개 분야 주요 동향 브리핑")
-
+    sections = _sections(articles)
+    pdf.drawRightString(right, page_height - 68, f"총 {len(sections)}개 분야 주요 동향 브리핑")
     pdf.setStrokeColor(blue)
     pdf.setLineWidth(0.65)
     pdf.line(left, page_height - 82, right, page_height - 82)
 
-    grouped = {category: [] for category in CATEGORIES}
-    for article in articles:
-        grouped[article["category"]].append(article)
-
-    # 예시와 같은 간결한 분량을 유지한다: 분야별 주요 기사 최대 3건.
-    display_limits = {
-        "공단 주요 소식": 2, "산재보험": 3, "근로자복지": 4,
-        "의료사업": 2, "노동·경제 동향": 4,
-        "정부부처 및 공공기관": 3, "조직문화": 2,
-    }
-    visible_groups = [
-        (number, category, grouped[category][:display_limits.get(category, 3)])
-        for number, category in enumerate(CATEGORIES, start=1)
-        if grouped[category]
-    ]
+    visible_groups = [(number, category, items[:LIMITS[category]])
+                      for number, category, items in sections]
 
     def build_rows(scale):
         style = ParagraphStyle(
@@ -1519,13 +1512,10 @@ def render_digest(articles, report_date, failures=(), progress=None):
             "pdf": None,
             "pdf_error": "",
         }
-    grouped = {category: [a for a in articles if a["category"] == category] for category in CATEGORIES}
     preview_parts = []
-    for index, category in enumerate(CATEGORIES, start=1):
-        if not grouped[category]:
-            continue
+    for index, category, items in _sections(articles):
         preview_parts.append(f"<h4>{index}. {category}</h4><ul>")
-        for article in grouped[category]:
+        for article in items:
             safe_title = (article["title"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
             safe_summary = (article["summary"].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
             preview_parts.append(
