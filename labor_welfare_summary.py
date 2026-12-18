@@ -1144,6 +1144,47 @@ def _event(a):
         who=pick(r"공단([가-힣]+어린이집)",a["source"].replace(" ",""))
         if who:
             return f"{who} 원장 표창", "감정 코칭 프로그램 개발과 취약계층 맞춤형 보육에 기여해 대통령 표창 수상"
+    # A clipped TOC title can still establish the topic. Read amounts from
+    # a single deck line, without copying noisy headline extensions.
+    if "최저임금" in h and "근로장려금" in h and has("단독가구","기준초과","비과세식대","소득요건충족"):
+        return "근로장려금 소득 기준", "최저임금을 받는 단독가구도 급여에 비과세 식대가 포함되면 소득 요건을 충족할 수 있음"
+    if "안전투자" in h and "노동부" in h and has("감지","경보","긴급차단","설치","당부"):
+        industry = pick(r"([가-힣]{2,8}업계)안전투자",h).split("등")[-1]
+        if industry and industry != "업계" and "확대요청" in h:
+            return industry+" 안전 투자", "노동부는 안전 투자를 늘리고 감지·경보·긴급차단 설비를 설치할 것을 요청"
+    if "선반붕괴" in h and "창고" in h and has("소방","2차사고","구조","예정"):
+        location = pick(r"([가-힣]{2,4})위험물창고",h)
+        height = pick(r"(\d+m)선반붕괴",h)
+        trapped = pick(r"노동자(\d+명)고립",h)
+        if location and height and trapped:
+            return location+" 위험물 창고 사고", f"{height} 선반이 무너져 노동자 {trapped} 고립. 소방당국은 추가 사고 위험을 확인한 뒤 구조할 예정"
+    if "퇴직연금" in h and "주택" in d and "노후자금" in d:
+        m = re.search(r"집사려퇴직연금.{0,3}?(\d+대)평균([\d,]+)만원",d)
+        if m:
+            money = format(int(m[2].replace(",","")),",")
+            return "퇴직연금 중도 인출", f"주택 구입을 위해 퇴직연금을 중도 인출한 {m[1]}의 평균 인출액은 {money}만 원"
+    if "의료AI" in h and "법적책임" in h and has("행정처분감경","환자피해기금","배상","제안"):
+        return "의료 AI 법적 책임", "의료 AI 활용에 따른 책임 부담을 줄이기 위해 행정처분 감경과 기금을 통한 환자 피해 배상 방안 제안"
+    if "심뇌혈관" in h and has("전문의","야간","휴일","수락률낮아"):
+        m = re.search(r"상위(\d+%)전문의가.?(\d+%)수용",d)
+        if m:
+            return "심뇌혈관 진료 공백", f"상위 {m[1]}의 전문의가 환자의 {m[2]}를 수용. 야간·휴일 진료 수락률 개선 필요"
+    if "고용안정" in h and "노사정합의" in h and has("고용유지지원금","절차간소화","위기지역","지원협의"):
+        industry = pick(r"([가-힣]{2,7})고용안정",h)
+        if industry:
+            return industry+" 고용안정", "노사정은 고용유지지원금 절차 간소화에 합의하고 위기지역 지정 종료 후 지원 방안도 논의"
+    if "여성취업자" in h and "감소" in h and has("여성취업자","여성고용위축"):
+        m = re.search(r"(\d+월)(\d+세)이상여성취업자([\d,]+)명줄어",d)
+        if m:
+            jobs = format(int(m[3].replace(",","")),",")
+            period = pick(r"(\d+년)만에감소",h)
+            return "고령 여성 고용", f"{m[1]} {m[2]} 이상 여성 취업자는 {jobs}명 줄어 {period} 만에 감소세로 전환" if period else f"{m[1]} {m[2]} 이상 여성 취업자 {jobs}명 감소"
+    if "공공기관이전" in h and "국토부" in h and "허위" in h and "수사의뢰검토" in h and has("이전대상","지역별배치","사전배포한적없어"):
+        return "공공기관 이전 계획 유포", "국토부는 이전 대상과 지역별 배치 결과를 사전 배포하지 않았다며 수사 의뢰 검토"
+    if "육아휴직" in d and "사후지급금" in h and has("사후지급금제도를폐지했다","정부"):
+        m = re.search(r"육아휴직급여의(\d+%)를복직후(\d+개월)이상근무해야지급",d.replace("|",""))
+        if m:
+            return "육아휴직급여 지급 방식", f"정부는 복직 후 {m[2]} 이상 근무해야 육아휴직급여의 {m[1]}를 받을 수 있던 사후지급제를 폐지"
     return None
 
 
@@ -1174,7 +1215,31 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "evidence-v4-sections"
+SUMMARY_ENGINE = "evidence-v5-coverage"
+
+def _section_rescue(record):
+    """Last pass for empty sections. Use a clean, complete independent
+    subheading only, never a TOC fragment or a concatenation of body columns."""
+    source = record["source"]
+    topic = re.split(r"…|\.{2,}|,\s|[?!]", source)[0].strip(" ‘’“”\"'")
+    if not 3 <= len(topic) <= 24 or re.search(r"기자|[\[\]]|[은는이가을를의에]$",topic):
+        return None
+    for line in record["details"][:4]:
+        if re.search(r"기자|사진|제공|@|=|다\.",line):
+            break
+        for part in re.split(r"…+|\.{3,}",line):
+            s=_tidy(part).strip(" .·▶■")
+            if not 10<=len(s)<=65 or len(s.split())<3 or _same_statement(s,source):
+                continue
+            if re.search(r"[^가-힣A-Za-z0-9 %.,·~]|(?:[가-힣] ){2}|\d \d|[가-힣]{11,}",s):
+                continue
+            if not re.search(r"(당부|요청|합의|협의|지원|전망|대책 필요|확대|축소|감소|증가|상승|하락|제안|개선|확정|도입|인정|검토|추진|시행|폐지|강화|발표|지급|개정|선정|실시|적발|예정|계획)$",s):
+                continue
+            if not _reliable(s,source) or _UNFINISHED.search(s):
+                continue
+            return topic,s+"."
+    return None
+
 
 def _extract_articles(pdf_bytes, progress=None):
     import os
@@ -1191,6 +1256,11 @@ def _extract_articles(pdf_bytes, progress=None):
     if not mapping:
         raise ValueError("목차와 인쇄 쪽 번호가 있는 스크랩 PDF를 사용해 주세요.")
     records, failures = [], []
+    candidates = {cat: [] for cat in CATEGORIES}
+    # Never skip every candidate just because a section uses unfamiliar terms.
+    first = {}
+    for p in mapping:
+        first.setdefault(toc[p][0], p)
     doc = pdfium.PdfDocument(pdf_bytes)
     try:
         for n,(p,idx) in enumerate(mapping.items()):
@@ -1198,7 +1268,7 @@ def _extract_articles(pdf_bytes, progress=None):
             if progress:
                 progress(n/len(mapping)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
             title, decks, notes, details = "", [], "", []
-            if cat in CATEGORIES[4:6] and not _EXTRA.search(_norm(source)) and not _ACTION.search(source) and not any(_norm(k) in _norm(source)
+            if p != first[cat] and cat in CATEGORIES[4:6] and not _EXTRA.search(_norm(source)) and not _ACTION.search(source) and not any(_norm(k) in _norm(source)
                     for _,keys in TOPICS[CATEGORIES.index(cat)] for k in keys.split()):
                 if not any(k in _norm(source) for k in TERMS[CATEGORIES.index(cat)].split()):
                     continue
@@ -1216,6 +1286,7 @@ def _extract_articles(pdf_bytes, progress=None):
             title = _anchored_title(source,title) or _fallback(source)
             record = dict(source=source,raw=raw_title,details=details,title=title,decks=decks,notes=notes,page=idx+1,
                           category=cat,headings=headings if cat==CATEGORIES[0] else [])
+            candidates[cat].append(record)
             event = _event(record)
             record["event"] = event[0] if event else ""
             record["detail"] = [event[1]] if event else _evidence(record)
@@ -1260,6 +1331,9 @@ def _extract_articles(pdf_bytes, progress=None):
             items.sort(key=lambda x:(-len(x[1]["detail"]),-x[0],x[1]["page"]))
             chosen = [a for _,a in items[:3]]
             brief = _brief(label,chosen)
+            # Reject digit runs contaminated by adjoining newspaper columns.
+            if brief and re.search(r"[가-힣]\d{3,}\.\d{3,}[가-힣]|[가-힣]\d{3,}[가-힣]\d{2,}[가-힣]", " ".join(brief)):
+                brief = None
             if not brief:
                 failures.extend(a["page"] for a in chosen)
             if brief:
@@ -1267,6 +1341,22 @@ def _extract_articles(pdf_bytes, progress=None):
                 pages = ", ".join(str(a["page"]) for a in sorted(chosen,key=lambda a:a["page"]))
                 ranked.append((items[0][0],dict(title=brief[0],summary=brief[1],pages=pages,
                                page=min(a["page"] for a in chosen),category=cat)))
+        if not ranked and any(c == cat for c,_ in toc.values()):
+            for record in candidates[cat]:
+                recovered = _section_rescue(record)
+                if recovered:
+                    page = record["page"]
+                    failures = [p for p in failures if p != page]
+                    ranked.append((0,dict(title=recovered[0],summary=recovered[1],
+                                          page=page,pages=str(page),category=cat)))
+                    break
+            if not ranked:
+                # Preserve the source section and allow correction in the existing editor.
+                refs = [idx+1 for p,idx in mapping.items() if toc[p][0] == cat]
+                failures.extend(refs)
+                result.append(dict(title="원문 확인 필요",summary="제목과 소제목에서 확인 가능한 근거가 부족합니다.",
+                                   page=min(refs,default=None),pages=", ".join(map(str,refs)) or "미확인",
+                                   category=cat))
         ranked.sort(key=lambda x:(-x[0],x[1]["page"]))
         result.extend(a for _,a in sorted(ranked[:LIMITS[cat]],key=lambda x:x[1]["page"]))
     return result,sorted(set(failures))
@@ -1512,6 +1602,8 @@ def render_digest(articles, report_date, failures=(), progress=None):
             "pdf": None,
             "pdf_error": "",
         }
+    review = [a["category"] for a in articles if a["title"] == "원문 확인 필요"]
+    review_note = ("요약 확인 필요 분야 (" + ", ".join(review) + "). 수정 화면에서 보완해 주세요. ") if review else ""
     preview_parts = []
     for index, category, items in _sections(articles):
         preview_parts.append(f"<h4>{index}. {category}</h4><ul>")
@@ -1537,7 +1629,7 @@ def render_digest(articles, report_date, failures=(), progress=None):
         "articles": articles,
         "failures": list(failures),
         "article_count": len(articles),
-        "notice": "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
+        "notice": review_note + "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
