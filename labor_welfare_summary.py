@@ -1233,7 +1233,7 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "all-stories-v1"
+SUMMARY_ENGINE = "all-stories-v2-policy"
 
 def _section_rescue(record):
     """Last pass for empty sections. Use a clean, complete independent
@@ -1421,6 +1421,83 @@ def _duplicate(a,b):
             and _similar(a["brief"][1],b["brief"][1])>.75)
 
 
+# A shared policy is a broader relation than a duplicate: keep each distinct
+# claim, including objections or denials, and all original PDF references.
+_POLICY_FAMILIES = (
+    ("공공기관 이전", r"(?:공공기관|공기업|공공금융기관|한국은행|한은|국책은행|산업은행|산은|금감원|금융감독원)(?:의|본점|본사|본부|등|총재도노조도)?(?:2차|제2차)?(?:지방|지역|세종|부산|수도권밖)?이전|(?:공공기관|공기업).{0,9}(?:지방|세종|부산)이전"),
+    ("정년 연장", r"정년(?:을?연장|이?늘|상향|폐지|과연금|을?\d+세)|\d+세정년|법정정년"),
+    ("기금형 퇴직연금", r"기금형퇴직연금|퇴직연금기금화"),
+    ("비대면 진료 제도", r"비대면진료(?:제도|시행|기준|초진|재진|약처방|허용|법제화)|비대면진료.{0,12}(?:초진|처방|시행|기준)"),
+    ("육아휴직급여 개편", r"육아휴직급여.{0,12}(?:인상|개편|사후지급|지급방식|상한액)"),
+    ("최저임금 결정", r"최저임금(?:위원회|심의|결정|인상률|동결|차등적용)"),
+    ("주 4.5일제", r"주4[.]5일제|주4일반근무"),
+)
+
+
+def _policy_topic(row):
+    if row["title"] == "원문 확인 필요":
+        return None
+    text = re.sub(r"[^가-힣0-9.]", "", row["title"]+"."+row["summary"])
+    if re.search(r"정년(?:제도|논의|문제|관련|정책|조정|폐지|논란|연장|보장|개편|논쟁|$)", _norm(row["title"])):
+        return "정년 연장"
+    for label, pattern in _POLICY_FAMILIES:
+        if re.search(pattern, text):
+            return label
+    # For unfamiliar reforms, require the specific policy name, not just
+    # common words like 고용, 지원 or 산재. Exclude individual incidents.
+    if not re.search(r"사망|사고|피해|사기|적발|체불|횡령|판결",text):
+        m = re.match(r"(.{2,16}?(?:특별법|지원법|보호법|보험법|기본법|연금법|보장법|근로시간제|휴가제|고용제|지원제도))(?:\s|$)",row["title"])
+        if m:
+            return m[1]
+    return None
+
+
+def _group_summary(topic, rows):
+    # Shorten only known full clauses; a different number, actor or modality
+    # must survive unchanged. Do not cut off a claim to fit a line.
+    clauses = []
+    for row in rows:
+        s = row["summary"].strip()
+        if topic == "공공기관 이전":
+            s = s.replace("총리는 지역 청년의 일자리 확대를 기대하며 직원 의견을 반영한 정주 여건과 근무환경 개선을 강조.",
+                          "총리는 지역 청년 일자리 확대를 기대하며 정주·근무 여건 개선을 강조.")
+            s = s.replace("국토부는 이전 대상과 지역별 배치 결과를 사전 배포하지 않았다며 수사 의뢰 검토.",
+                          "국토부는 이전안 사전 배포를 부인하고 수사 의뢰 검토.")
+            s = s.replace("총재와 노조가 세종 이전설에 반발하고 파업·소송 가능성까지 거론.",
+                          "한은 총재와 노조는 세종 이전설에 반발하고 파업·소송 가능성도 거론.")
+            s = s.replace("총재와 노조가 세종 이전설에 반발. 노조는 파업과 소송 가능성도 언급.",
+                          "한은 총재와 노조는 세종 이전설에 반발하고 파업·소송 가능성도 거론.")
+            if "한국은행" in row["title"] and not re.search("한은|한국은행",s):
+                s = "한국은행 " + s
+        elif topic == "정년 연장":
+            s = s.replace("청년 채용 위축을 막기 위해 공공부문 별도 정원과 기업 부담금 도입 방안 제시.",
+                          "청년 채용 위축을 막기 위해 공공부문 별도 정원과 기업 부담금 도입 제안.")
+            s = re.sub(r"정년을 (\d+세)에서 (\d+세)로 연장하는 논의와 국민연금 수급 시기를 연계하자는 제안[.]",
+                       r"정년을 \1에서 \2로 늘릴 때 국민연금 수급 시기도 연계하자는 의견.", s)
+        for clause in re.split(r"(?<=[.!?])\s+",s):
+            if clause and clause not in clauses:
+                clauses.append(clause)
+    return " ".join(clauses)
+
+
+def _group_policies(rows):
+    groups = {}
+    for index,row in enumerate(rows):
+        topic = _policy_topic(row)
+        key = (row["category"], topic if topic else index)
+        groups.setdefault(key,[]).append(row)
+    result = []
+    for (_,topic),items in groups.items():
+        if len(items)==1:
+            result.append(items[0])
+            continue
+        pages = [p.strip() for item in items for p in item["pages"].split(",")]
+        pages.sort(key=lambda p: int(p) if p.isdigit() else float("inf"))
+        result.append(dict(items[0],title=topic,summary=_group_summary(topic,items),
+                           pages=", ".join(pages)))
+    return result
+
+
 def _collect(records):
     stories=[]
     for a in records:
@@ -1441,7 +1518,7 @@ def _collect(records):
             continue
         row=dict(category=a["category"],page=a["page"],pages=page,title=title,summary=summary)
         stories.append((a,row))
-    result=[row for _,row in stories]
+    result=_group_policies([row for _,row in stories])
     return result, [r["page"] for r in result if r["title"]=="원문 확인 필요" and r["page"]]
 
 
@@ -1770,7 +1847,7 @@ def render_digest(articles, report_date, failures=(), progress=None):
         "articles": articles,
         "failures": list(failures),
         "article_count": len(articles),
-        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복 및 이어지는 기사 통합 후 {len(articles)}건 · 원문 확인 필요 {len(review)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
+        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복·연속 기사 및 관련 정책 보도 통합 후 {len(articles)}건 · 원문 확인 필요 {len(review)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
