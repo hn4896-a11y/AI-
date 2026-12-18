@@ -1907,6 +1907,15 @@ elif st.session_state.page == "summary":
                 labor_bytes = uploaded_labor_pdf.getvalue()
                 labor_key = (hashlib.sha256(labor_bytes).hexdigest(), labor_report_date.isoformat(), "ocr-v2-edit1")
                 cached_labor = st.session_state.get("labor_cached_digest") or {}
+                if (st.session_state.get("labor_cached_key") == labor_key
+                        and cached_labor.get("engine") == "evidence-v4"
+                        and cached_labor.get("articles")
+                        and labor_welfare_summary.SUMMARY_ENGINE == "evidence-v4-sections"):
+                    # Only the layout changed. Reuse OCR and any saved edits.
+                    cached_labor = {**cached_labor, **labor_welfare_summary.render_digest(
+                        cached_labor["articles"], labor_report_date, cached_labor.get("failures", [])
+                    )}
+                    st.session_state["labor_cached_digest"] = cached_labor
                 outdated_labor = cached_labor.get("engine") != labor_welfare_summary.SUMMARY_ENGINE
                 keep_labor_edits = cached_labor.get("revision") or st.session_state.get("labor_editing")
                 if (st.session_state.get("labor_cached_key") != labor_key
@@ -1955,10 +1964,12 @@ elif st.session_state.page == "summary":
                                 with st.form("labor_edit_form"):
                                     edits = []
                                     category = None
+                                    section_no = 0
                                     for n, row in enumerate(digest["articles"], 1):
                                         if row["category"] != category:
                                             category = row["category"]
-                                            st.markdown(f"##### {category}")
+                                            section_no += 1
+                                            st.markdown(f"##### {section_no}. {category}")
                                         title = st.text_input(
                                             f"{n}. 제목 · PDF {row['pages']}쪽",
                                             value=row["title"], key=f"labor_title_{n}",
