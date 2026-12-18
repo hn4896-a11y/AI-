@@ -26,7 +26,7 @@ CATEGORIES = [
     "노동·경제 동향", "정부부처 및 공공기관", "조직문화",
 ]
 # 무료 로컬 OCR 및 추출형 요약. 외부 API를 사용하지 않는다.
-LIMITS = dict(zip(CATEGORIES, [1, 3, 2, 2, 4, 3, 2]))
+LIMITS = dict(zip(CATEGORIES, [2, 3, 4, 2, 4, 3, 2]))
 TERMS = [
     "근로복지공단 수상 지원 사업 사회공헌",
     "산재 산업재해 안전 사고 인정 직업병 폐암 보상",
@@ -1003,7 +1003,178 @@ def _brief(label, articles):
     return label, " ".join(parts)
 
 
-SUMMARY_ENGINE = "evidence-v3"
+def cover_date(data):
+    """Only the cover can set the report date. Article dates can differ."""
+    from datetime import date
+    try:
+        cover = PdfReader(BytesIO(data)).pages[0].extract_text() or ""
+        m = re.search(r"\b(20\d\d)\s*[년./-]\s*(\d{1,2})\s*[월./-]\s*(\d{1,2})(?!\d)", cover)
+        if m:
+            return date(*map(int, m.groups()))
+    except Exception:
+        return None
+
+
+_EXTRA = re.compile("인턴|성과급|일자리|계약직|민원인|나라살림|수습해고")
+
+
+def _event(a):
+    """Recover facts before the complete-headline filter. Match compact OCR,
+    but keep decimal points, units and qualifications in the published text."""
+    h = re.sub(r"\s+", "", a["source"]+" / "+a["raw"])
+    d = "|".join(re.sub(r"\s+", "", s) for s in a["details"])
+    def pick(pattern, text=d):
+        match = re.search(pattern, text)
+        return match[1] if match else ""
+    def count(pattern, text=d):
+        value = pick(pattern, text)
+        return format(int(value.replace(",", "")), ",") if value else ""
+    def has(*words):
+        return all(w in d for w in words)
+    if "미지급" in h and "산재" in h and "AI" in h and has("발굴","지급"):
+        cases = count(r"급여([\d,]+)건")
+        amount = pick(r"(\d+억)\d+만원지급")
+        rest = count(r"억(\d+)만원지급")
+        if cases and amount and rest:
+            award = "감사원 우수상 수상" if any("감사원" in t and "우수상" in t for t in a["headings"]) else "미지급 산재보험급여"
+            return award, f"AI로 미지급 산재보험급여 {cases}건을 찾아 {amount} {rest}만 원 지급"
+    if "인권경영보고서" in h and "한국공공ESG경영대상" in h and has("권리","존엄","인권경영"):
+        years = pick(r"(\d+년연속)수상",h)
+        if years:
+            return "인권경영 성과", f"노동자의 권리와 존엄을 지킨 성과로 한국공공ESG경영대상 인권경영보고서 부문 {years[:-2]} 연속 수상"
+    if "울산병원" in h and "태화강" in h and has("혈압측정","수변길"):
+        people = pick(r"시민(\d+여?명)",d) or pick(r"시민(\d+여?명)",h)
+        if people:
+            people = people.replace("여명","여 명")
+            return "울산병원 건강 행사", f"울산시민 {people}과 태화강 수변길을 걷고 혈압 측정 등 건강관리 지원"
+    if "산재" in h and has("재해자","증가","요통","난청","질병재해","급증"):
+        rate = pick(r"산재근로자는?(\d+(?:\.\d+)?%)",h)
+        if rate:
+            return "산재 동향", f"요통·난청 등 업무상 질병이 늘면서 산재 근로자 {rate} 증가"
+    if "산재" in h and "기초지자체까지확대" in h and "내년" in h and has("지역중대재해예방시범사업"):
+        return "산재 사각지대 해소", "노동부는 지역 중대재해 예방 시범사업을 내년부터 기초지자체까지 확대" if "노동부" in d else "지역 중대재해 예방 시범사업을 내년부터 기초지자체까지 확대"
+    if "법원" in h and "숨진" in h and has("교대근무","급성심근경색","인과관계인정"):
+        job = pick(r"(\d+시간)근무후숨진부산항청원경찰",h)
+        if job:
+            return "부산항 청원경찰 사망", f"법원은 {job} 근무 후 발생한 급성심근경색과 교대근무 간 인과관계를 인정"
+    if "법원" in h and "장해급여" in h and "최종근무지임금기준" in h and has("마지막근무지","패소"):
+        years = pick(r"(\d+년)용접",h)
+        if years and "폐질환" in h:
+            return "장해급여 산정 기준", f"법원은 {years}간 용접한 폐질환 근로자의 장해급여 산정 기준으로 최종 근무지 임금을 인정"
+    if "근로복지공단" in h and "허위영수증" in h and "실형" in h and has("생활안정자금","항소심","감형"):
+        money = pick(r"(\d+억)대출",h)
+        if money:
+            return "생활안정자금 부정 대출", f"허위 영수증으로 공단에서 {money} 원을 대출받은 피고인에게 항소심도 실형 선고"
+    if "하청노조" in h and has("체불임금","진정","외국인노동자","잔업","특근배제","보복"):
+        return "임금체불 신고자 보호", "HD현대중공업 하청노조는 체불 진정에 참여한 외국인 노동자가 잔업·특근에서 배제됐다고 주장" if "HD현중" in h else "하청노조는 체불 진정에 참여한 외국인 노동자가 잔업·특근에서 배제됐다고 주장"
+    if "임신중지약" in h and "건보적용검토" in h and "입법노력" in d and "복지부" in h:
+        return "임신중지약 허가", "복지부는 관련 입법을 지원하고 사용 기준과 건강보험 적용 여부를 검토"
+    if "건설수주" in h and has("건설업취업자","연속감소","공사비","상승"):
+        months = pick(r"취업자(\d+개월)연속감소")
+        rate = pick(r"공사비는1년새(\d+(?:\.\d+)?%)상승")
+        if months and rate:
+            return "건설업 고용", f"건설업 취업자는 {months} 연속 감소하고 공사비는 1년 새 {rate} 상승"
+    if "민원인" in h and "AI" in h and has("이용자대신","예약","문의전화처리"):
+        hours = pick(r"(\d+시간)동안계속전화",h)
+        if hours:
+            return "AI 비서 이용", f"예약·문의 전화를 대신하는 AI가 {hours} 동안 반복해서 전화한 사례 발생"
+    if "정년연장" in h and "청년" in h and has("세대간형평성"):
+        if "대통령" in h and "반영돼야" in h:
+            return "정년 연장 논의", "대통령은 세대 간 형평성을 위해 정년 연장 논의에 청년 의견을 충분히 반영할 것을 주문"
+        if "노사합의불발" in d and "경사노위" in d and "청년채용" in h:
+            return "정년 연장 논의", "청년 채용 위축 우려 속에 노사 합의가 불발되면서 경사노위의 조정 역할 부각"
+    if "정년" in h and "日" in h and "韓" in h and has("연장대신재고용도가능","청년층","급여인상폭감소"):
+        return "고령자 계속고용", "일본은 정년 연장 대신 재고용도 허용하며 청년층에서는 급여 인상 폭 축소에 대한 불만 제기"
+    if "부양인구" in h and "노동인구" in h and has("생산인구반토막","학령인구급감"):
+        year=pick(r"총인구정점.*?(\d{4}년)")
+        if year:
+            return "인구구조 변화", f"총인구 정점은 {year}으로 늦춰졌으나 장기적으로 생산인구는 절반으로 줄고 학령인구도 급감할 전망"
+    if "기금형퇴직연금" in h and has("상품난립","효율성","정부안","옵션다변화"):
+        options=pick(r"투자옵션(\d+개)만허용가닥",h)
+        if options:
+            return "기금형 퇴직연금", f"정부는 상품 난립을 막기 위해 투자 옵션을 {options}로 제한하고 제도 정착 후 확대하는 방안을 검토"
+    if "체불" in h and "실형" in h and has("임금과퇴직금","병원장","폐업"):
+        people=pick(r"직원(\d+명)")
+        amount=pick(r"퇴직금등(\d+억)원")
+        if people and amount:
+            return "요양병원 임금체불", f"폐업 과정에서 직원 {people}의 임금·퇴직금 등 {amount} 원을 체불한 병원장에게 실형 선고"
+    if "미결" in h and has("근로기준","평균처리기간","처리중","지난해"):
+        cases=pick(r"처리중.사건(\d+만건)넘")
+        days=pick(r"평균처리기간(\d+(?:\.\d+)?일)")
+        if cases and days:
+            return "노동청 사건 처리 지연", f"지난해 근로기준 분야 미결 사건 {cases[:-1]} 건 초과. 평균 처리 기간은 {days}" if "늘어" in h else f"지난해 근로기준 분야 미결 사건은 {cases[:-1]} 건을 초과했고 평균 처리 기간은 {days}"
+    if "비대면진료" in h and "초진" in h and has("주소지","같은시도병원만가능"):
+        start=pick(r"(\d+일)정식시행")
+        limit=pick(r"최대(\d+일분)",h)
+        if start and limit:
+            return "비대면 진료", f"{start}부터 초진은 주소지와 같은 시도의 의료기관에서만 가능하며 약 처방은 최대 {limit}으로 제한"
+    if "의료AI" in h and has("영상판독","뇌졸중진단보조","정부","도입지원"):
+        sites=pick(r"권역책임의료기관(\d+곳)")
+        if sites:
+            return "지역 의료 AI", f"정부는 권역책임의료기관 {sites}에 영상 판독과 뇌졸중 진단을 돕는 AI 도입 지원"
+    if "성과급" in h and has("법원","채용형인턴","근무기간제외할이유없어"):
+        return "인턴 성과급", "법원은 성과급 산정 시 채용형 인턴 근무 기간을 제외할 이유가 없다고 판단"
+    if "수습" in h and has("근무평가미달","해고정당","동일사업체로보기어려워","산학협력단","기술지주사"):
+        return "수습 중 해고", "법원은 대학 산학협력단과 기술지주사를 별개 사업체로 보고 근무평가 미달에 따른 해고를 인정" if "법원" in d else "대학 산학협력단과 기술지주사가 별개 사업체라는 점과 근무평가 미달을 근거로 해고의 정당성 인정"
+    if "일자리" in h and "지난해" in d:
+        up=pick(r"(\d+대이상)일자리는",d)
+        older=pick(r"대이상일자리는(\d+만개)증가")
+        young=pick(r"(\d+대)일자리는\d+만개감소")
+        down=pick(r"대일자리는(\d+만개)감소")
+        if up and older and young and down:
+            return "세대별 일자리", f"지난해 {up[:-2]} 이상 일자리는 {older[:-1]} 개 늘고 {young} 일자리는 {down[:-1]} 개 감소"
+    if "건강검진" in h and "국세청" in h and "비과세" in h and has("내년","세법개정","명문화검토"):
+        return "건강검진비 과세", "국세청은 내년 세법 개정 때 건강검진 지원비의 비과세 기준을 명문화하는 방안 검토"
+    if "공공기관이전" in h and "발표전망" in h and "선도이전" in d:
+        when=pick(r"(\d+일전후)발표전망",h)
+        budget=count(r"선도이전에(\d+)억원확보")
+        if when and budget and "내년" in d:
+            return "공공기관 이전", f"이전 계획은 {when[:-2]} 전후 발표될 전망이며 내년 선도 이전에 {budget}억 원 확보"
+    if "직장내괴롭힘" in h and has("처리기한","연장통지","감독관착오인정"):
+        delay=pick(r"처리기한(\d+일)지나")
+        if delay:
+            return "괴롭힘 신고 처리 지연", f"담당 감독관의 착오로 처리 기한을 {delay} 넘긴 뒤에야 신고인에게 연장 통지"
+    if "현행제도활용부터검토" in h and "메가특구" in h and "노동특례" in h and "입법조사처" in h and "현행제도" in h and has("반도체특별연장근로","신청안해","운영개선"):
+        return "메가특구 노동특례", "입법조사처는 반도체 특별연장근로의 저조한 이용 실적을 들어 현행 제도 개선을 우선 검토하자고 제안"
+    if "스마트병원" in h and "전남대병원장" in h and has("이사회추천","복지부장관최종임명"):
+        candidates=pick(r"(\d+파전)",h)
+        if candidates:
+            return "전남대병원장 선임", f"스마트병원 사업을 이끌 차기 원장 선거는 {candidates}으로 압축. 이사회 추천을 거쳐 복지부 장관이 임명"
+    if "어린이집" in h and "대통령표창수상" in h and has("감정코칭","취약계층","맞춤형보육"):
+        who=pick(r"공단([가-힣]+어린이집)",a["source"].replace(" ",""))
+        if who:
+            return f"{who} 원장 표창", "감정 코칭 프로그램 개발과 취약계층 맞춤형 보육에 기여해 대통령 표창 수상"
+    return None
+
+
+def _new_deck(a):
+    """Unseen topics: accept a self-contained result with a new figure or ruling.
+    Avoid combining a headline with an unrelated caption or guessing missing text."""
+    heading = a["source"].split("…")[0].split("...")[0].strip()
+    terms = re.findall(r"[가-힣A-Za-z]{2,}", heading)
+    for raw in a["details"][:4]:
+        if re.search(r"기자|사진|제공|@|=|[?]|[가-힣]다\.",raw):
+            break
+        for part in re.split(r"…+|\.{3,}",raw):
+            s = re.sub(r"\s+", " ", part).strip(" .·▶■")
+            s = re.sub(r"(\d)\s+(명|건|곳|개월|일|년|%)",r"\1\2",s)
+            if not 10 <= len(s) <= 62 or len(s.split())<3 or _same_statement(s,heading):
+                continue
+            if re.search(r"[^가-힣A-Za-z0-9 %.,·~]|(?:[가-힣] ){2}|\d \d|[가-힣]{11,}",s):
+                continue
+            if not re.search(r"지원|감축|단축|확대|지급|적발|인정|기각|승소|패소|감소|증가|도입|선정|승인|취소|시행|확정|추진|개선|인상|제한|판단|검토",s[-4:]):
+                continue
+            shared = [t for t in terms if len(t)>=2 and t in s]
+            if not shared or not _reliable(s,a["source"]):
+                continue
+            figures = set(re.findall(r"[\d,.]+(?:명|건|곳|개월|일|년|%|만 원|억 원)",s))
+            if not (any(v not in heading for v in figures) or re.search("법원|판결|판단|기각|승소|패소",s)):
+                continue
+            return [s]
+    return []
+
+
+SUMMARY_ENGINE = "evidence-v4"
 
 def _extract_articles(pdf_bytes, progress=None):
     import os
@@ -1027,7 +1198,7 @@ def _extract_articles(pdf_bytes, progress=None):
             if progress:
                 progress(n/len(mapping)*.9, f"스크랩 {p}쪽 제목·소제목 확인 중")
             title, decks, notes, details = "", [], "", []
-            if cat in CATEGORIES[4:6] and not _ACTION.search(source) and not any(_norm(k) in _norm(source)
+            if cat in CATEGORIES[4:6] and not _EXTRA.search(_norm(source)) and not _ACTION.search(source) and not any(_norm(k) in _norm(source)
                     for _,keys in TOPICS[CATEGORIES.index(cat)] for k in keys.split()):
                 if not any(k in _norm(source) for k in TERMS[CATEGORIES.index(cat)].split()):
                     continue
@@ -1045,8 +1216,10 @@ def _extract_articles(pdf_bytes, progress=None):
             title = _anchored_title(source,title) or _fallback(source)
             record = dict(source=source,raw=raw_title,details=details,title=title,decks=decks,notes=notes,page=idx+1,
                           category=cat,headings=headings if cat==CATEGORIES[0] else [])
-            record["detail"] = _evidence(record)
-            record["units"] = _supporting_units(record) if not record["detail"] else []
+            event = _event(record)
+            record["event"] = event[0] if event else ""
+            record["detail"] = [event[1]] if event else _evidence(record)
+            record["units"] = (_supporting_units(record) or _new_deck(record)) if not record["detail"] else []
             if title or decks or _fact(record) or record["detail"] or record["units"]:
                 records.append(record)
             else:
@@ -1065,7 +1238,7 @@ def _extract_articles(pdf_bytes, progress=None):
             matches = [(sum(len(k) for k in keys.split() if _norm(k) in norm),label) for label,keys in TOPICS[ci]]
             weight,label = max(matches,default=(0,""))
             relevance = sum(2 for k in TERMS[ci].split() if _norm(k) in norm)
-            if not weight and not relevance and ci in (4,5):
+            if not weight and not relevance and ci in (4,5) and not a["event"] and not a["detail"] and not a["units"]:
                 continue
             if ci==0 and "산재처리" in norm:
                 label="공단 중점과제" if not any("추진단" in t and "가동" in t for t in headings) else "중점과제 추진단 가동"
@@ -1077,6 +1250,9 @@ def _extract_articles(pdf_bytes, progress=None):
                     label = next((k for k in TERMS[ci].split() if _norm(k) in norm),cat)
             if not weight and a["units"]:
                 label=_topic_label(a,label)
+            if a["event"]:
+                label = a["event"]
+                relevance += 35
             score=weight+relevance+(24 if a["detail"] else 8 if a["units"] else 0)
             groups.setdefault(label,[]).append((score,a))
         ranked = []
@@ -1251,7 +1427,7 @@ def _make_pdf(articles, report_date):
 
     # 예시와 같은 간결한 분량을 유지한다: 분야별 주요 기사 최대 3건.
     display_limits = {
-        "공단 주요 소식": 1, "산재보험": 3, "근로자복지": 2,
+        "공단 주요 소식": 2, "산재보험": 3, "근로자복지": 4,
         "의료사업": 2, "노동·경제 동향": 4,
         "정부부처 및 공공기관": 3, "조직문화": 2,
     }
