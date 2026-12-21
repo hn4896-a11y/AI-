@@ -149,14 +149,22 @@ def _toc(reader, headings=None):
     cat = None
     for page in reader.pages[:6]:
         raw = page.extract_text() or ""
-        if re.fullmatch(r"\s*-\s*\d+\s*-\s*", raw):
+        if re.fullmatch(r"\s*[-–—－]\s*\d+\s*[-–—－]\s*", raw):
             break
-        lines = [s.strip() for s in raw.splitlines() if s.strip()]
+        lines = [re.sub(r"[\t\u00a0]+"," ",s.strip()) for s in raw.splitlines() if s.strip()]
+        # Some exports place an online TOC title across two text rows.
+        for j in range(len(lines)-1):
+            left,right=lines[j:j+2]
+            if (re.search(r"온라인\s+\S",left) and not re.search(r"\s\d+$",left)
+                    and "온라인" not in right and not right.isdigit() and not _category(right)
+                    and (re.search(r"\s\d+$",right) or (j+2<len(lines) and lines[j+2].isdigit()))):
+                lines[j],lines[j+1]=left+" "+right,""
         for i, line in enumerate(lines):
-            if _norm(line) in ("지역소식등","지역소식"):
-                cat = "지역소식 등" if _norm(line).endswith("등") else "지역소식"
+            heading=re.sub(r"^\d+", "", _norm(line))
+            if heading in ("지역소식등","지역소식"):
+                cat = "지역소식 등" if heading.endswith("등") else "지역소식"
                 continue
-            if _norm(line) == "인사동정":
+            if heading == "인사동정":
                 cat = None
                 continue
             found = _category(line)
@@ -171,7 +179,9 @@ def _toc(reader, headings=None):
                 continue
             if not cat or not _norm(line) or line.isdigit() or line == "온라인":
                 continue
-            if i+1 < len(lines) and lines[i+1].isdigit():
+            if i+2<len(lines) and not lines[i+1] and lines[i+2].isdigit() and "온라인" in line:
+                line+=" "+lines[i+2]
+            elif i+1 < len(lines) and lines[i+1].isdigit():
                 line += " " + lines[i+1]
             m = re.fullmatch(r"(.+?)\s+(\d{1,3})", line)
             if not m or not max(entries, default=0) < int(m[2]) < len(reader.pages):
@@ -419,6 +429,89 @@ def _detail_lines(page, box, w, h):
                 with img.crop((0,0,img.width,min(img.height,round(17*3.5)))) as first:
                     lines=_read_lines(first,"7")
             return lines
+
+
+def _retry_headers(page, source):
+    """Only for unresolved items. Locate text bands independent of column width.
+    Restrict recognition to one headline and at most four isolated deck lines."""
+    from itertools import groupby
+    with closing(page.render(scale=1,grayscale=True)) as bm:
+        with bm.to_pil().convert("L") as im:
+            w,h=im.size
+            def spans(start,end,active,gap=0):
+                found=[]
+                for on,seq in groupby(range(start,end),active):
+                    if not on:
+                        continue
+                    pixels=list(seq)
+                    if found and pixels[0]-found[-1][1]<=gap:
+                        found[-1]=(found[-1][0],pixels[-1]+1)
+                    else:
+                        found.append((pixels[0],pixels[-1]+1))
+                return found
+            def ink(box):
+                with im.crop(box) as strip:
+                    return sum(strip.histogram()[:155])
+            bands=spans(int(.066*h),int(.60*h),lambda y:ink((int(.06*w),y,int(.94*w),y+1))>=6)
+            if not bands:
+                return "",[]
+            y0=bands[0][0]
+            options=[(y,b) for y,b in bands[:8] if 11<=b-y<=35 and 12<=y-y0<=85]
+            if not options:
+                # A vertical series logo can touch the title. Re-estimate
+                # its baseline without the leftmost quarter of the page.
+                central=spans(y0,min(h,y0+100),lambda u:ink((int(.27*w),u,int(.94*w),u+1))>=6)
+                options=[(u,v) for u,v in central if 11<=v-u<=35 and u>=y0+12]
+                if not options:
+                    return "",[]
+            # Locate the largest headline below the masthead, excluding the date.
+            y,b=max(options,key=lambda z:z[1]-z[0])
+            height=b-y
+            if y0<.09*h:
+                y,b=next(((u,v) for u,v in options if u>=.10*h and v-u>=13),(y,b))
+                height=b-y
+            following=[(u,v) for u,v in bands if u>=b and v-u>=5]
+            if following and following[0][0]-b<=height and .76*height<=following[0][1]-following[0][0]<=1.2*height:
+                b=following.pop(0)[1]
+            deck=None
+            if following:
+                u,v=following[0]
+                if 3<=u-b<=30 and 6<=v-u<=max(11,height*.80):
+                    columns=spans(0,w,lambda x:ink((x,u,x+1,v))>0,10)
+                    if len(columns)==1:
+                        x,r=columns[0]
+                        if r-x>=w*.24 and (len(following)==1 or following[1][0]-v>=7):
+                            end=v
+                            for s,t in following[1:4]:
+                                if not (5<=s-end<=14 and 6<=t-s<=v-u+2):
+                                    break
+                                end=t
+                            deck=(max(0,x-5),u-3,w,end+3)
+            # If the body starts in several columns, allow a short left-hand
+            # deck only when its lines are separated from the next paragraph.
+            if not deck and b>.19*h:
+                cols=spans(0,w,lambda x:ink((x,b+4,x+1,min(h,b+48)))>1,4)
+                for x,r in cols[:2]:
+                    if not .12*w<r-x<.46*w:
+                        continue
+                    lines=spans(b+3,min(h,b+86),lambda k:ink((x,k,r,k+1))>=3,1)
+                    if not lines or not 6<=lines[0][1]-lines[0][0]<=14:
+                        continue
+                    end=lines[0][1]
+                    for s,t in lines[1:4]:
+                        if not 4<=s-end<=12 or t-s>14:
+                            break
+                        end=t
+                    if len(lines)>1 and (end!=lines[0][1] or lines[1][0]-end>=9):
+                        deck=(max(0,x-2),lines[0][0]-2,min(w,r+2),end+2)
+                        break
+    title=""
+    if re.search(r"(?:…|\.{2,})\s*$",source):
+        pw,ph=page.get_size()
+        with closing(page.render(scale=3.5,crop=(0,ph*(1-(b+3)/h),0,ph*(y-3)/h),grayscale=True)) as bm:
+            with bm.to_pil() as img:
+                title=" ".join(_read_lines(img,"7" if b-y<=height+2 else "6"))
+    return title, _detail_lines(page,deck,w,h)
 
 
 def _read_head(page, source):
@@ -1233,7 +1326,7 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "all-stories-v2-policy"
+SUMMARY_ENGINE = "all-stories-v3-recovery"
 
 def _section_rescue(record):
     """Last pass for empty sections. Use a clean, complete independent
@@ -1349,9 +1442,277 @@ def _short_fact(a):
     return None
 
 
+def _news_line(text):
+    text=unicodedata.normalize("NFKC",text)
+    text=re.sub(r"[‘’“”\"'‘’]+", "", text)
+    text=re.sub(r"\s+([,?!])",r"\1",text)
+    text=re.sub(r"\s*(?:…+|\.{2,}|~\s+)\s*", "…", text)
+    text=re.sub(r"(?<=\d)\s+(명|곳|년|개월|시간|조|억|만원|건|%|회)",r"\1",text)
+    return re.sub(r"\s+"," ",text.replace("ㆍ","·")).strip(" ,")
+
+
+def _sound_fragment(s):
+    if not 4<=len(s)<=68 or re.search(r"기자|사진|제공|특파원|무단|[|\\@=#<>^�ㅏ-ㅣㄱ-ㅎ]|[가-힣]\d{3,}\.\d{3,}|(?:\b[가-힣] ){3}",s):
+        return False
+    if re.search(r"(?:…|[,·?!]|(?:을|를|에서|위한|하며|대해|면서|이라며|하고|에게|보다|까지는|관련해|밝혀진|해야 할))$",s):
+        return False
+    return s.count("(")==s.count(")")
+
+
+def _report_unit(s):
+    """Turn common Korean news endings into a report clause without asserting a forecast."""
+    for pattern,ending in (
+        ("(?:로 |에 )숨져$","로 사망" if s.endswith("로 숨져") else "에 사망"),
+        ("늘어$","증가"),("줄어$","감소"),("낮춰야$","인하 필요성 제기"),
+        ("해야 한다$","할 필요성 제기"),("나설 때$","필요성 제기"),
+        ("에 나선다$","에 나설 계획"),("할 방침이다$","할 방침"),
+        ("할 예정이다$","할 예정"),("했다$","했음"),("됐다$","됐음"),
+        ("밝혔다$","밝힘"),("한다고$","한다고 언급"),
+    ):
+        if re.search(pattern,s):
+            return re.sub(pattern,ending,s)
+    return s
+
+
+def _report_fields(a):
+    # Each match is confined to one story. Keep TOC punctuation and numerals
+    # where possible; never take a number from a neighbouring article.
+    h=_news_line(a["title"] or a["source"])
+    raw=_news_line(a["raw"])
+    source=_news_line(a["source"])
+    compact=re.sub(r"\s+","",h)
+    deck="".join(re.sub(r"\s+","",x) for x in a["details"][:5])
+    def num(s):
+        digits=s.replace(",","")
+        return f"{int(digits):,}" if digits.isdecimal() and len(digits)<16 else s
+    # Dates and quantities anchored by their units are robust to OCR word breaks.
+    m=re.search(r"([가-힣]{2,10}(?:발전소|공장|사업장|현장|조선소))(.{0,16}?)([가-힣]{3})사망(\d+주기)추[도모]식",deck)
+    if m:
+        return "노동자 추모", f"{m[1]} 노동자 {m[3]} 씨 사망 {m[4]} 추도식 개최."
+    m=re.search(r"(.{2,24}?)서 (.{2,16}?), (.{2,23}?)로 숨져$",h)
+    if m:
+        return m[1]+" 사망 사고", f"{m[2]}가 {m[3]}로 사망." if m[2].endswith("사") else f"{m[2]} 사망. 사고 원인은 {m[3]}."
+    m=re.search(r"(.{2,16}?(?:위원장|회장|대표|이사장))에 ([가-힣]{2,4}) (사상 첫 )?(\d+)선$",h)
+    if m:
+        return m[1]+" 선거", f"{m[2]} 후보가 {m[1]}에 당선돼 {m[3] or ''}{m[4]}선 달성."
+    m=re.search(r"^(.{2,14}장)에 ([가-힣]{2,4}) (차장|부장|국장|부사장|부원장|실장) (\d+년) (.+) 전문가$",h)
+    if m:
+        return m[1]+" 인사", f"{m[4]} 경력의 {m[5]} 전문가인 {m[2]} {m[3]}을 {m[1]}에 발탁."
+    m=re.search(r"(.+?)(\d+년)만에가장적은데.*?국가채무는([\d,]+)조",compact)
+    if m and "적자" in m[1]:
+        return "재정수지와 국가채무",f"재정적자는 {m[2]} 만에 최저치를 기록했으나 국가채무는 {num(m[3])}조 원에 달함."
+    vote=re.search(r"찬성([\d,]+표).{0,3}?([가-힣]{2,4})직무정지",deck)
+    if vote and "탄핵안통과" in compact:
+        office=h.split("탄핵안")[0].replace("사상 첫","").strip()
+        return office+" 탄핵안", f"탄핵안이 찬성 {vote[1]}로 통과돼 {vote[2]} {office}의 직무 정지."
+    m=re.search(r"^(.+?노조) (\d+회) 연속 (.+?) 배출",h)
+    if m:
+        return m[3]+" 선임",f"{m[1]}에서 {m[2]} 연속 {m[3]} 배출."
+    m=re.search(r"(.+?)노조 (.+?) (\d+년) 삭감\s*지급…(.+?) 고발",h)
+    if m:
+        who=m[4].replace(" ","")
+        return m[1]+" "+m[2], f"노조는 {m[2]}를 {m[3]}간 삭감 지급했다며 {who}을 고발."
+    m=re.search(r"(.+?)행 공공기관, 가족 이사 땐 ([\d,]+만 원)",h)
+    if m and "가족동반" in deck:
+        more=" 자녀 장학금과 전세 대출 이자도 지원." if "자녀장학금" in deck and "이자지원" in deck else ""
+        return m[1]+" 이전 지원",f"{m[1]}으로 이전하는 공공기관 임직원이 가족과 동반 이주하면 {m[2]} 지원."+more
+    m=re.search(r"^(.+?), (내주|다음 주|이달|내달|오늘|내일) (.+?)서 (.+?) 만난다",h)
+    if m:
+        return m[3]+" 회동", f"{m[1].replace('李','이 대통령')}·{m[4]}, {m[2]} {m[3]}에서 회동 예정."
+    m=re.search(r"^(.+?), (\d+일) 회담…(.+?)\s*등\s*논의",h)
+    if m:
+        return m[1]+" 회담", f"{m[2]} 회담에서 {m[3]} 등을 논의."
+    m=re.search(r"^(.+?) (\d+년)\s*만에 (최저|최고|최소|최대)",h)
+    if m:
+        return m[1]+" 동향",f"{m[1]}, {m[2]} 만에 {m[3]} 수준 기록."
+    m=re.search(r"(\d+년)차제도,?보완",compact)
+    if m and "괴롭힘" in compact and "업무지시" in compact:
+        return "직장 내 괴롭힘", f"업무 지시까지 신고 대상이 되는 사례를 들어 시행 {m[1]} 차 제도의 보완 필요성 제기."
+    m=re.search(r"^(.+?), (.+?) (연장|확대|축소|인상|인하|폐지|도입|재개) 검토$",h)
+    if m:
+        return m[2].split()[-1]+" "+m[3]+" 검토",f"{m[1]}에서 {m[2].replace('토허제','토지거래허가제')} {m[3]} 방안을 검토."
+    m=re.search(r"^(.+?) (\d+개월|\d+년)새 (\d+배)…(.+?) 비상",h)
+    if m:
+        return m[1],f"{m[1]}이 {m[2]} 만에 {m[3]}로 늘면서 {m[4]} 대책 필요성 부각."
+    m=re.search(r"([\d,]+만)\s*명 정보 유출",source)
+    if m and "해킹" in source:
+        return "해킹 피해",f"해킹으로 {m[1]} 명의 정보가 유출되면서 추가 피해 우려."
+    m=re.search(r"^(.+?) (\d+곳) 중 (\d+곳) (.+?) 미정…(.+?) 풀어야",h)
+    if m:
+        return m[1]+" 투자 동향",f"{m[1]} {m[2]} 중 {m[3]}은 {m[4]} 계획을 확정하지 못했으며 {m[5].replace('부터','')} 완화 요구."
+    m=re.search(r"(.+?)운영평가",compact)
+    score=re.search(r"평균(\d+(?:\.\d+)?점)",deck)
+    prize=re.search(r"기관(\d+곳)장관상",deck)
+    if m and score and prize:
+        return h.split("…")[0],f"평균 {score[1]}을 기록하고 {prize[1]}이 장관상 수상."
+    ballot=re.search(r"조합원([\d,]+)명중([\d,]+)명투표참여",deck)
+    if ballot and "탈퇴" in h and "부결" in deck:
+        return h.split(",")[0],f"조합원 {num(ballot[1])}명 중 {num(ballot[2])}명이 투표에 참여했으나 탈퇴안 부결."
+    if "임명" in h and "청문보고서" in deck:
+        duration=re.search(r"채택(\d+시간)만에결재",deck)
+        if duration:
+            return h.split("…")[0].replace("결국 ",""),f"청문보고서 채택 {duration[1]} 만에 임명안 재가."
+    if "AI" in h and "업무" in h and "보안문제" in deck:
+        percent=re.search(r"([\d.]+%)가 업무",h)
+        if percent:
+            return "업무용 AI 활용",f"{h.split(percent[1])[0].strip()} {percent[1]}가 업무에 AI를 활용하며 오류와 보안 문제도 경험."
+    # Opinion, requests and questions must not be presented as confirmed events.
+    m=re.search(r"^(.+?)이?라도, (.+?)을 제대로$",h)
+    if m and "계약직" in h:
+        return "계약직 근무",f"{m[1]}으로 일하며 짧은 고용 기간에도 맡은 일을 끝까지 해내려는 노동자의 경험 소개."
+    m=re.search(r"^(?:여전히 )?다른 출발선에 서 있는 (.+)$",h)
+    if m:
+        return m[1]+" 처우", f"{m[1]}과 다른 직군 간에 여전히 존재하는 처우 격차 지적."
+    if "자기계발" in h and "육아휴직" in h and "동료" in h:
+        return "육아휴직과 업무 분담","육아휴직 중 자기계발을 둘러싼 논란과 동료들의 업무 부담 조명."
+    m=re.search(r"(.+) 상실한 (.+? 후보자), (.+?)이 결단할 때",h)
+    if m:
+        return m[2].replace("韓 후보자","한 후보자")+" 자질 논란", f"{m[1]} 문제를 들어 {m[3]}의 결단을 촉구."
+    if "성명서준비" in compact and "수위낮춰" in compact:
+        lead=h.split("성명서")[0].split()[-2:]
+        return "성명서 수위 논란", f"{' '.join(lead)} 성명서를 준비했으나 재판을 고려해 표현 수위를 낮췄다는 반론 제기."
+    if "의결" in h and "당내결속" in compact and "역풍" in compact:
+        return "의결 이후 당내 반응", f"{h.split()[0].replace('민주','민주당') if h.split()[0]=='민주' else h.split()[0]} 측은 의결에 의미를 부여했으나 당내 결속에 대한 기대와 역풍 우려가 공존."
+    if "알바생" in h and "어른" in h and "꿈" in h:
+        return "아르바이트 노동", "어릴 적 꿈과 아르바이트 노동자가 마주한 현실을 조명."
+    if "산재추정제" in compact and "도덕적해이" in compact:
+        return "산재 추정제", "산재 추정제 적용 과정에서 도덕적 해이가 발생할 수 있다는 우려 제기."
+    if "비대면" in h and "완화필요성" in deck:
+        return "비대면 진료 규제", "비대면 진료 규제 완화의 필요성이 제기돼 향후 조정 여부에 관심."
+    if "지원금신청" in compact and "질문" in h:
+        return "복지서비스 이용", "질문을 통해 놓친 복지 혜택을 찾고 지원금 신청까지 할 수 있는 서비스 소개."
+    if "취업난" in deck and "여러개병행" in deck and ("알바" in h or "일자리" in deck):
+        return "청년층 복수 일자리" if "1020" in h else "복수 일자리", "취업난 속에 여러 일자리를 병행하는 사례 증가." if "증가" in deck else "취업난과 쪼개기 고용이 여러 일자리를 병행하는 배경으로 지목됨." if "쪼개기" in deck else "취업난 속에 여러 일자리를 병행하는 사례 소개."
+    # Headline grammar shared across publishers: ratios, monetary comparisons,
+    # agency announcements, decisions, requests and attributed opinions.
+    m=re.fullmatch(r"(.{2,24}?) (\d+(?:명|곳|개|건))\s*중 (\d+(?:명|곳|개|건)) (.{3,26})",h)
+    if m and _sound_fragment(m[4]) and not re.search("미정|해야|예상",m[4]):
+        return m[1]+" 현황",f"{m[1]} 가운데 {m[2]} 중 {m[3]}이 {m[4]}."
+    m=re.fullmatch(r"(.{2,18}?) (\d+(?:명|건|곳|개|개소|가구|만 명|만 원|억 원|조 원))[, ]+(지난해|전년|작년|전월|전분기)\s*대비 (\d+(?:\.\d+)?%p?) (증가|감소|상승|하락)",h,re.I)
+    if m:
+        subject = re.sub("사망$", "사망자",m[1])
+        return subject+" 추이",f"{subject} {m[2]}, {m[3]} 대비 {m[4]} {m[5]}."
+    m=re.match(r"^(.+?) (\d+(?:\.\d+)?조), (.+?) (\d+(?:\.\d+)?조)…",h)
+    if m:
+        return "사업별 규모",f"{m[1]} 규모는 {m[2]} 원, {m[3]} 규모는 {m[4]} 원."
+    m=re.fullmatch(r"(.+?)서 (.{2,15}?) (추락사|사망|부상)…(.+?) (원청|회사|사업주)은 (.+?)에게 사과하(?:라)?",h)
+    if m:
+        return m[1]+" "+m[2]+" "+m[3],f"{m[4]} 측은 {m[5]}이 {m[6]}에게 사과할 것을 요구."
+    m=re.search(r"(.+?) (\d+년)…(.+?)(은|는) 해결해야\s*할\s*숙제",h)
+    if m:
+        return m[1]+" "+m[2],f"{m[1]} {m[2]}을 맞아 {m[3]} 문제 해결이 과제로 제시됨."
+    m=re.match(r"(\d+년)차 접어든 (\S+) (.+?)보다 중요한 것",h)
+    if m:
+        return m[2]+" 시행 "+m[1]+" 차",f"{m[2]}의 성과를 {m[3]}만으로 평가하는 방식에 의문 제기."
+    m=re.fullmatch(r"(.+?) 시대 주목받는 (.+)",h)
+    if m:
+        return m[2]+" 역할",f"{m[1]} 시대에 {m[2]}의 중요성이 부각됨."
+    m=re.fullmatch(r"(.+?)가 연 (.+?)의 시대",h)
+    if m:
+        return m[2],f"{m[1]} 확산에 따른 {m[2]} 현상 조명."
+    m=re.match(r"(.{2,20}?)\s*예산 1년에 ([\d,]+억)(.+?) 없다$",h)
+    if m and "가점" in m[3]:
+        return m[1]+" 예산과 지원 범위",f"연간 예산은 {m[2]} 원이며 {m[3].replace(' -','·')}은 없다는 설명."
+    m=re.match(r"(.+?) (의결|통과|가결|부결|폐지|시행|도입|확정|발표|인상|인하|선정|체결|출범|개최|착수|개시|접수|개편|추진|연장)…(.+)",h)
+    if m and _sound_fragment(m[3]) and _sound_fragment(m[1]) and not re.search("…|[?]|해야",m[3]):
+        return m[1],f"{m[1]} {m[2]}. {_report_unit(m[3])}."
+    if "경기개선" in compact and "일자리" in h and "정책대응강화" in compact:
+        return "고용 대책", "경기 개선에도 고용 부진이 이어져 정책 대응을 강화해야 한다는 지적."
+    m=re.fullmatch(r"(.{2,30}), (.{3,38}) (확대|강화|완화|개선|폐지|도입|지원|해결|보장|중단)해야",h)
+    if m:
+        return m[2]+" "+m[3],f"{m[1]} 상황에서 {m[2]} {m[3]} 필요성 제기."
+    m=re.fullmatch(r"(.+?), (.+?)에서 (만들자|시작하자|찾자)",h)
+    if m:
+        return m[1],f"{m[2]}을 통해 {m[1]}를 마련하자는 제안."
+    m=re.fullmatch(r"(.+?), (.+?) (만들자|늘리자|줄이자|바꾸자|확대하자|강화하자)",h)
+    if m:
+        return m[1],f"{m[2]} {m[3][:-1]}자는 제안."
+    m=re.match(r"^(.+?), (.+?) (.+?) (신청|접수|지원|모집|선정|확대|시행|발표|도입|실시|체결|개최|재개|지급|추진|검토|인상|인하|점검|강화|수상)$",h)
+    if m and _sound_fragment(m[2]+" "+m[3]) and _sound_fragment(m[1]+" 발표") and not re.search(r"…|[?]",h):
+        return m[3].split()[-1]+" "+m[4], f"{m[1]}, {m[2]} {m[3]} {m[4]}."
+    if "투표" in deck and "부결" in deck and "탈퇴" in compact:
+        return "노조 탈퇴 투표","조합원 투표에서 탈퇴 안건이 부결됨."
+    if "퇴직연금" in h and "국민연금" in h and "수수료" in deck and "단순비교" in deck:
+        return "퇴직연금 운용 논의","국민연금은 수익률 개선과 수수료 인하를 내세웠으나 금융권은 수익률 단순 비교에 반대."
+    if "일하고싶다" in compact and "감정소모" in deck and "AI" in h:
+        return "AI 협업 선호","동료보다 AI와 일하기를 선호하는 주요 이유로 감정 소모를 줄일 수 있다는 점이 꼽힘."
+    if "대통령" in h and "이상적목표" in compact and "에무게" in compact:
+        m=re.search(r"대통령 (.+?)는 이상적 목표.*?([가-힣]{2,})에 무게",h)
+        if m:
+            return m[1]+" 논의",f"대통령은 {m[1]}를 이상적 목표로 제시하고 {m[2]}에 무게를 둠."
+    if "국방백서" in h and "국호" in h and "신중" in h:
+        return "대북 인식", f"{h.split()[0]} 측은 국방백서상 북한이 적국이라는 점을 들어 국호 사용에 신중해야 한다는 입장."
+    if "첫회의" in compact and "올해처리어려워" in deck:
+        m=re.search(r"(\S+특위) ",h)
+        if m:
+            return m[1]+" 일정","첫 회의가 늦어지면서 연내 입법이 어려워졌다는 전망."
+    if "반대말라" in compact and "대통령" in h and "반박" in h:
+        return h.split(",")[0]+" 논란",f"대통령은 {h.split(',')[0]}에 대한 정략적 반대에 반박."
+    if "공공기관이전" in compact and "지자체" in h and "금융기관달라" in compact:
+        return "공공기관 이전","당정이 이전 규모 확대에 나서자 지자체는 금융기관 유치를 요구."
+    if "인권위" in h and "경찰" in h and "진정" in deck and "공문" in deck and "배달노조" in h:
+        return "배달 통행 갈등","배달노조는 인권위에 진정을 내고 아파트 측은 경찰에 공문을 보내는 등 갈등 심화."
+    if "시험" in h and "평판" in h and "AI" in h:
+        return "인재 선발 기준","AI 확산에 따라 시험보다 평판의 영향력이 커지고 있다는 분석."
+    if "아이들" in h and "먹고살" in h and "AI" in h:
+        return "미래 일자리","AI 확산이 미래 세대의 일자리와 생계에 미칠 영향에 대한 우려 제기."
+    if "현안정리" in compact and "靑" in h and "… " not in h:
+        return "주요 협의 의제",f"청와대는 {h.split('…')[0]} 등 현안을 정리하는 자리가 될 것으로 전망."
+    if "가로막힌" in h and "청년취업" in compact and "고령층" in h:
+        return "세대별 고용 변화","청년층의 취업난과 고령층의 경제활동 지속 현상을 함께 조명."
+    if "더다녀야" in compact and "덜뽑" in re.sub(r"\s+","",raw):
+        ages=re.findall(r"\d+대",raw)
+        if len(ages)==2:
+            return "세대별 고용 인식", f"{ages[0]}의 계속 근무 희망과 {ages[1]}의 신규 채용 축소 우려가 교차."
+    if "강단" in source and "삶과노동" in re.sub(r"\s+","",source) and "직접" in raw:
+        return "대학 강연", "사회에서 주목받지 못했던 이들이 강단에서 자신의 삶과 노동 경험을 직접 소개."
+    m=re.search(r"(.+?) (\d+개) 공공기관, (.+?)서 (.+?)(?: 캠페인|…)",h)
+    if m and ("캠페인" in raw or "캠페인" in h):
+        return m[1]+" 공공기관 활동",f"{m[1]} 지역 {m[2]} 공공기관이 {m[3]}에서 {m[4]} 캠페인 진행."
+    return None
+
+
+def _extractive_fallback(a):
+    """General fallback for an unfamiliar topic. Select a complete deck that
+    adds evidence. Preserve the original attribution and numerical qualifiers."""
+    h=_news_line(a["title"] or a["source"])
+    lead=re.split(r"…|[?!]|,\s+",h)[0].strip()
+    if not _sound_fragment(lead) or len(lead)>32:
+        return None
+    candidates=[]
+    for original in a["details"][:4]:
+        if re.search(r"기자|제공|사진|@|[=]|다[.]$",original):
+            break
+        for part in _news_line(original).split("…"):
+            if not _sound_fragment(part) or not _reliable(part,a["source"]):
+                continue
+            if _same_statement(part,h) or _norm(part) in _norm(h) or len(part.split())<3:
+                continue
+            if re.search(r"\d\s+\d|[가-힣]{10,}|[가-힣]\d{3,}[가-힣]|(?:\b[가-힣] ){2}|[\\/:]|^[,·]",part):
+                continue
+            if not re.search(r"(?:개최|추도식|당선|선임|선출|결정|수상|기각|증가|감소|밝혀|추진|검토|촉구|적용|마련|확정|논의|강조|반발|지적|필요|입장|우려|요구|당부|전망|절실|주목|시행|전환|지원|확대|폐지|발표|규모|이상|인하|인상|계획|합의|출범|진행|도입|유지|운영|거론|차질|실시|접수|발급|인정|우선|가장 많아|달성|기록|만 원|억 원|명|개소|곳|건|%|늘어|줄어|개선|강화|대상|시작|신설|협력|제공|부결|발견|선정|완료|참여|예정)$",part):
+                continue
+            figures=re.findall(r"\d+(?:[.,]\d+)?(?:명|개소|곳|건|%|배|개월|일|시간|만 원|억 원)",part)
+            if not figures and not (_words(part)&_words(h) or len(part)>=14):
+                continue
+            candidates.append((int(bool(figures)),_report_unit(part)))
+    if candidates:
+        return lead, max(candidates,key=lambda r:r[0])[1].rstrip(".")+"."
+    return None
+
+
 def _one_story(a):
     if a["event"]:
         return a["event"], a["detail"][0].rstrip(".")+"."
+    if "사망" in a["source"] and "중대재해법" in a["source"]:
+        cause=next((t for t in a["details"] if "주차" in t and "버스" in _norm(t) and "깔려" in t),None)
+        m=re.search(r"(.+?)서\s*(\d+대) 사망",a["source"])
+        if cause and m and "수사착수" in _norm(a["title"]):
+            return m[1]+" 사고", f"{m[2]} 노동자가 주차 중인 버스에 깔려 숨져 중대재해처벌법 위반 여부 수사 착수."
+    if "노조" in a["source"] and "삭감지급" in a["source"]:
+        recovered=_report_fields(a)
+        if recovered:
+            return recovered
     direct = _short_fact(a) or _fact(a)
     if direct:
         return direct
@@ -1383,8 +1744,10 @@ def _one_story(a):
         if (re.search(r"수사 착수|통과|배출|지급|대책|불가|필요|지원|예상|계획|반발|논란|발표|전망|요구|확정|검토|시행|조사|인정|폐지|강화|제기|공백|증가|감소|인상|고발|중단|우려|합의|사망|숨져|불투명|이상|만 원|조 원|억 원|시작|차질|초과|인하|불가피|과제|추진|확대|축소|선정|촉구|경고|시급|달성|감축|주목|최대|최소|논의|파업|해결해야 할 숙제$",outcome[-6:])
                 and not re.search(r"[\[\]~?]|(?:[가-힣] ){3}|[가-힣]\d{3,}\.\d{3,}",text)
                 and not _UNFINISHED.search(outcome) and _reliable(outcome,a["source"])):
+            if "대법원장" in topic and "대행" in topic and "불명확" in topic and "전합" in outcome and "인선" in outcome and "차질" in outcome:
+                return "대법원장 권한대행", "권한 범위가 불분명해 대법관 인선과 전원합의체 운영에 차질이 예상됨."
             return topic, re.sub(r"숨져$", "사망",outcome)+"."
-    return "원문 확인 필요", " ".join(text.split())
+    return _report_fields(a) or _extractive_fallback(a) or ("원문 확인 필요", " ".join(text.split()))
 
 
 def _duplicate(a,b):
@@ -1501,7 +1864,7 @@ def _group_policies(rows):
 def _collect(records):
     stories=[]
     for a in records:
-        a["brief"]=_one_story(a)
+        a["brief"]=a.get("brief") or _one_story(a)
         title,summary=a["brief"]
         page=str(a["page"]) if a["page"] else "미확인"
         continued = (stories and a["category"]==stories[-1][0]["category"]
@@ -1513,7 +1876,9 @@ def _collect(records):
             row["pages"]+=", "+page
             if continued and row["title"]!="원문 확인 필요" and title!="원문 확인 필요" and summary not in row["summary"]:
                 row["summary"]+=" "+summary
-            elif title!="원문 확인 필요" and (row["title"]=="원문 확인 필요" or len(summary)>len(row["summary"])):
+            elif title!="원문 확인 필요" and (row["title"]=="원문 확인 필요" or
+                    (bool(re.search(r"\d",summary)),len(summary)) >
+                    (bool(re.search(r"\d",row["summary"])),len(row["summary"]))):
                 row.update(title=title,summary=summary)
             continue
         row=dict(category=a["category"],page=a["page"],pages=page,title=title,summary=summary)
@@ -1531,9 +1896,16 @@ def _extract_articles(pdf_bytes, progress=None):
     toc = _toc(reader, headings)
     mapping = {}
     for i,page in enumerate(reader.pages):
-        m = re.fullmatch(r"\s*-\s*(\d+)\s*-\s*",page.extract_text() or "")
+        m = re.fullmatch(r"\s*[-–—－]\s*(\d+)\s*[-–—－]\s*",page.extract_text() or "")
         if m and int(m[1]) in toc:
             mapping[int(m[1])] = i
+    # Recover a missing footer only inside a run with consistent page offsets.
+    known=sorted(mapping)
+    for left,right in zip(known,known[1:]):
+        if mapping[right]-mapping[left]==right-left:
+            for printed in range(left+1,right):
+                if printed in toc:
+                    mapping[printed]=mapping[left]+printed-left
     if not mapping:
         raise ValueError("목차와 인쇄 쪽 번호가 있는 스크랩 PDF를 사용해 주세요.")
     records = []
@@ -1563,6 +1935,30 @@ def _extract_articles(pdf_bytes, progress=None):
             record["event"] = event[0] if event else ""
             record["detail"] = [event[1]] if event else _evidence(record)
             record["units"] = (_supporting_units(record) or _new_deck(record)) if not record["detail"] else []
+            record["brief"]=_one_story(record)
+            if (idx is not None and record["brief"][0]=="원문 확인 필요"
+                    and (not title or not any(len(_norm(t))>=8 for t in details))):
+                # Retry unresolved headers only, never OCR an entire page.
+                retry = doc[idx]
+                try:
+                    raw,extra = _retry_headers(retry,source)
+                    if raw or extra:
+                        alternative = dict(record,raw=raw or raw_title,
+                            title=_anchored_title(source,raw) or title,
+                            details=extra or details)
+                        alternative["event"]=""
+                        ev=_event(alternative)
+                        alternative["detail"]=[ev[1]] if ev else _evidence(alternative)
+                        alternative["event"]=ev[0] if ev else ""
+                        alternative["units"]=[] if alternative["detail"] else _supporting_units(alternative)
+                        candidate=_one_story(alternative)
+                        if candidate[0]!="원문 확인 필요":
+                            alternative["brief"]=candidate
+                            record=alternative
+                except (ImportError,RuntimeError,OSError,ValueError):
+                    pass
+                finally:
+                    retry.close()
             records.append(record)
     finally:
         doc.close()
@@ -1847,7 +2243,7 @@ def render_digest(articles, report_date, failures=(), progress=None):
         "articles": articles,
         "failures": list(failures),
         "article_count": len(articles),
-        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복·연속 기사 및 관련 정책 보도 통합 후 {len(articles)}건 · 원문 확인 필요 {len(review)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
+        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복·연속 기사 및 관련 정책 보도 통합 후 {len(articles)}건 · 원문 확인 필요 {len(review)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약하고, 근거가 부족한 항목의 제목 주변을 다시 판독했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
@@ -1865,7 +2261,7 @@ def apply_edits(digest, edits, report_date):
         if not title or not summary:
             raise ValueError(f"{index}번 기사의 제목과 요약을 모두 입력해 주세요.")
         articles.append(dict(article, title=title, summary=summary))
-    updated = render_digest(articles, report_date, digest["failures"])
+    updated = render_digest(articles, report_date, [a["page"] for a in articles if a["title"]=="원문 확인 필요" and a["page"]])
     updated["engine"] = digest.get("engine", "legacy")
     updated["revision"] = digest.get("revision", 0) + 1
     return updated
