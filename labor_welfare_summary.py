@@ -304,7 +304,7 @@ def _regions(im):
     return regions
 
 
-def _read_lines(img, mode="6"):
+def _read_lines(img, mode="6", strict=False):
     import subprocess
     from PIL import ImageOps
     buf = BytesIO()
@@ -323,17 +323,21 @@ def _read_lines(img, mode="6"):
     lines = []
     for words in groups.values():
         confidence = sum(w[3] for w in words)/len(words)
+        if strict and (confidence<72 or any(score<35 and re.search(r"\d",word) for _,_,_,score,word in words)):
+            break
         if confidence<52:
             continue
         height = sorted(w[2] for w in words)[len(words)//2]
         line = ""
         right = 0
         for x,width,_,score,word in words:
-            if line and x-right > max(2,height*.29):
+            if line and x-right > max(2,height*(.46 if strict else .29)):
                 line += " "
             line += word
             right = x+width
-        lines.append(_tidy(line))
+        lines.append(" ".join(line.split()) if strict else _tidy(line))
+        if strict and len(re.findall(r"다[.。]|[?!]", " ".join(lines)))>=2:
+            break
     return lines
 
 
@@ -1326,7 +1330,7 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "all-stories-v3-recovery"
+SUMMARY_ENGINE = "all-stories-v4-lead"
 
 def _section_rescue(record):
     """Last pass for empty sections. Use a clean, complete independent
@@ -1887,6 +1891,115 @@ def _collect(records):
     return result, [r["page"] for r in result if r["title"]=="원문 확인 필요" and r["page"]]
 
 
+def _lead_crop(im):
+    """Find the first paragraph below a known header, using geometry only."""
+    from itertools import groupby
+    regions = _regions(im)
+    if not regions:
+        return
+    w,h = im.size
+    top = regions[-1][1]
+    left,right = int(.045*w),int(.955*w)
+    def spans(lo,hi,active):
+        for on,group in groupby(range(lo,hi),active):
+            if on:
+                seq=list(group)
+                yield seq[0],seq[-1]+1
+    def ink(box):
+        with im.crop(box) as part:
+            return sum(part.histogram()[:160])
+    def rows(x,r,start,stop):
+        return list(spans(start,stop,lambda y:ink((x,y,r,y+1))>=4))
+    bands=rows(left,right,top,min(int(.69*h),top+390))
+    online=regions[0][0]<.14*h
+    if online:
+        photo=next((j for j,(u,v) in enumerate(bands[:4]) if v-u>=45),None)
+        if photo is not None:
+            # A short caption typically shares the body font. Require a
+            # paragraph break after it before attempting the introduction.
+            gap=next((j for j in range(photo+2,min(photo+7,len(bands)))
+                      if bands[j][0]-bands[j-1][1]>=12),None)
+            if gap is None:
+                return
+            bands=bands[gap:]
+    for i,(y,b) in enumerate(bands):
+        if not 5<=b-y<=14 or i+1>=len(bands):
+            continue
+        ny,nb=bands[i+1]
+        if not (2<=ny-b<=10 and abs(nb-ny-(b-y))<=3):
+            continue
+        # Persistent gutters separate the leftmost column from adjacent text.
+        end=min(h,ny+2*(ny-y))
+        gaps=list(spans(left,right,lambda x:ink((x,y,x+1,end))==0))
+        x=gaps[0][1] if gaps and gaps[0][0]==left else left
+        r=next((a for a,z in gaps if a>x+0.14*w and z-a>=(18 if online else 5)),right)
+        if online and r-x<.60*w: return
+        if x>.25*w or r-x<.16*w:
+            continue
+        selected=[]
+        for a,z in rows(x,r,y,min(h,y+102)):
+            if not 4<=z-a<=15 or (selected and not 1<=a-selected[-1]<=10):
+                break
+            selected.append(z)
+            if len(selected)>=(4 if r-x>.55*w else 7):
+                break
+        if len(selected)>=2:
+            return (max(0,x-2),y-2,min(w,r+2),selected[-1]+1)
+
+
+def _lead_brief(a, lines):
+    """Use at most two complete sentences. Never join a broken OCR line."""
+    text=" ".join(lines)
+    text=re.sub(r"^\s*(?:\[[^]]{1,35}\]|.{1,22}기자\s*[=｜|])\s*","",text)
+    title=a["title"] or a["source"]
+    anchor=_norm(a["source"]+" "+" ".join(a.get("details",[])[:2]))
+    topic=re.split(r"…|[,?!]|\.{2,}",title)[0].strip(" .‘’“”")
+    if not (3<=len(topic)<=30 and _reliable(topic,a["source"])) or _UNFINISHED.search(topic):
+        return
+    choices=[]
+    for i,m in enumerate(re.finditer(r".*?(?:다[.。]|[?!])",text)):
+        if i>=2:
+            break
+        s=m[0].strip()
+        if (not 14<=len(s)<=99 or not s.endswith(("다.","다。")) or
+            not _reliable(s,a["source"]) or re.search(
+                r"편집자|사진|기자|제공|무단|저작권|캡처|자료화면|왼쪽|오른쪽|[<>/…]|\.{2}|[가-힣]{13,}|(?:\b[가-힣] ){3}|^\W|^(?:그는|이는|이들은|이를|이에 |이날 |또한 |한편 )",s)
+            or not re.search(r"[가-힣](?:이|가|은|는|에서|도)\s",s)
+            or _same_statement(s,title) or _norm(s) in _norm(title)):
+            continue
+        if any(s.count(q)%2 for q in ("'", '"')) or s.count("(")!=s.count(")") or re.search(r"\d-[가-힣]|[가-힣]\s+[가-힣]\s+[가-힣]\s",s):
+            continue
+        keys={v for v in re.findall(r"[가-힣]{2,}",s) if v not in ("이번","대한","지난","발표","관련","위해","통해","밝혔다")}
+        stems={re.sub(r"(?<=[가-힣]{2})(?:에게는|에게|들이|들을|에서|[이가은는을를의에와과])$","",v) for v in keys}
+        shared={v for v in keys|stems if len(v)>=2 and v in anchor}
+        shared={v for v in shared if not any(v!=other and v in other for other in shared)}
+        if not shared or (len(shared)==1 and len(next(iter(shared)))<3):
+            continue
+        # Preserve negations, plans, attribution and figures verbatim.
+        s=_tidy(s).rstrip("。.")+"."
+        s=re.sub(r"(개최|발표|시행|도입|확대|신설|결정|승인|인정|지원|지급|확정|선정|실시|체결|기록|접수|추진|인상|인하)했다\.$",r"\1함.",s)
+        s=re.sub(r"(예정|계획)이다\.$",r"\1임.",s)
+        choices.append((bool(re.search(r"\d+(?:명|건|%|억|만|곳|개)",s)), -i, s))
+    if choices:
+        return topic,max(choices)[2]
+
+
+def _read_lead(page,a):
+    with closing(page.render(scale=1,grayscale=True)) as bm:
+        with bm.to_pil().convert("L") as im:
+            box=_lead_crop(im)
+            w,h=im.size
+    if not box:
+        return
+    x,y,r,b=box
+    pw,ph=page.get_size()
+    crop=(pw*x/w,ph*(1-b/h),pw*(1-r/w),ph*y/h)
+    with closing(page.render(scale=min(3.5,2200/pw),crop=crop,grayscale=True)) as bm:
+        with bm.to_pil() as img:
+            lines=_read_lines(img,strict=True)
+    return _lead_brief(a,lines)
+
+
 def _extract_articles(pdf_bytes, progress=None):
     import os
     import pypdfium2 as pdfium
@@ -1959,6 +2072,16 @@ def _extract_articles(pdf_bytes, progress=None):
                     pass
                 finally:
                     retry.close()
+            if idx is not None and record["brief"][0]=="원문 확인 필요":
+                if progress:
+                    progress(n/len(toc)*.9, f"스크랩 {p}쪽 첫 문장 확인 중")
+                try:
+                    with closing(doc[idx]) as page:
+                        brief=_read_lead(page,record)
+                    if brief:
+                        record["brief"]=brief
+                except (ImportError,RuntimeError,OSError,ValueError):
+                    pass
             records.append(record)
     finally:
         doc.close()
@@ -2243,7 +2366,7 @@ def render_digest(articles, report_date, failures=(), progress=None):
         "articles": articles,
         "failures": list(failures),
         "article_count": len(articles),
-        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복·연속 기사 및 관련 정책 보도 통합 후 {len(articles)}건 · 원문 확인 필요 {len(review)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약하고, 근거가 부족한 항목의 제목 주변을 다시 판독했습니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
+        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복·연속 기사 및 관련 정책 보도 통합 후 {len(articles)}건 · 원문 확인 필요 {len(review)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약하고, 요약이 어려운 경우에만 기사 첫 1~2문장을 추가로 확인합니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다." + (" 판독이 불확실하거나 요약 근거가 부족한 PDF 쪽 번호 " + ", ".join(map(str, failures)) if failures else ""),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
