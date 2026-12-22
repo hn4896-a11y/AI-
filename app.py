@@ -1957,19 +1957,36 @@ elif st.session_state.page == "summary":
                             st.success(f"요약을 만들었습니다. 기사 {digest['article_count']}건")
                         if digest.get("notice"):
                             st.caption(digest["notice"])
+                        review_ids = {n for n, item in enumerate(digest["articles"], 1)
+                                      if item["title"] == "원문 확인 필요"}
+                        if review_ids and not st.session_state.get("labor_editing"):
+                            with st.expander(f"원문 검토 목록 · {len(review_ids)}건", expanded=True):
+                                for n in sorted(review_ids):
+                                    item = digest["articles"][n-1]
+                                    st.text(f"{n}. {item['category']} · PDF {item['pages']}쪽")
+                                    st.text(item["summary"])
+                                if st.button("검토 기사만 수정", key="labor_review_edit"):
+                                    st.session_state["labor_editing"] = "review"
+                                    st.rerun()
+                        review_only = st.session_state.get("labor_editing") == "review"
                         if st.session_state.get("labor_editing"):
                             with st.container(key="labor_fields"):
-                                st.markdown("#### 요약 수정")
+                                st.markdown("#### 원문 검토 기사 수정" if review_only else "#### 요약 수정")
+                                if review_only:
+                                    st.caption("확인한 기사는 제목의 ‘원문 확인 필요’를 실제 요약 제목으로 바꿔 주세요. 미수정 기사는 목록에 남습니다.")
                                 st.caption("제목과 내용을 수정한 뒤 아래에서 저장하세요. 저장하면 미리보기와 엑셀·PDF에 함께 반영됩니다.")
                                 with st.form("labor_edit_form"):
                                     edits = []
                                     category = None
                                     section_no = 0
                                     for n, row in enumerate(digest["articles"], 1):
+                                        if review_only and n not in review_ids:
+                                            edits.append((row["title"], row["summary"]))
+                                            continue
                                         if row["category"] != category:
                                             category = row["category"]
                                             section_no += 1
-                                            st.markdown(f"##### {section_no}. {category}")
+                                            st.markdown(f"##### {category}" if review_only else f"##### {section_no}. {category}")
                                         title = st.text_input(
                                             f"{n}. 제목 · PDF {row['pages']}쪽",
                                             value=row["title"], key=f"labor_title_{n}",
