@@ -1903,6 +1903,26 @@ elif st.session_state.page == "summary":
             )
 
             import hashlib
+            import json as labor_json
+            labor_cases = st.session_state.setdefault("labor_cases", {})
+            with st.expander(f"내 수정 사례 · {len(labor_cases)}건"):
+                st.caption("직접 저장한 수정은 이 세션에서 같은 목차 제목과 판독 내용이 일치할 때만 다시 적용됩니다. 다른 세션에서 쓰려면 JSON으로 보관한 뒤 분석 전에 불러오세요. 수정한 문장이 파일에 포함됩니다.")
+                if labor_cases:
+                    st.download_button("수정 사례 저장", data=labor_json.dumps(labor_cases, ensure_ascii=False).encode("utf-8"),
+                                       file_name="근로복지공단_수정사례.json", mime="application/json", key="labor_cases_export")
+                case_file = st.file_uploader("수정 사례 파일", type=["json"], key="labor_cases_file")
+                if case_file and st.button("수정 사례 불러오기", key="labor_cases_load"):
+                    try:
+                        loaded = labor_welfare_summary.correction_bank(case_file.getvalue())
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    else:
+                        merged = {**labor_cases, **loaded}
+                        if len(merged)>300:
+                            st.warning("수정 사례를 합치면 300건이 넘습니다. 기존 사례는 그대로 두었습니다.")
+                        else:
+                            st.session_state["labor_cases"] = merged
+                            st.rerun()
             if uploaded_labor_pdf is not None:
                 labor_bytes = uploaded_labor_pdf.getvalue()
                 labor_key = (hashlib.sha256(labor_bytes).hexdigest(), labor_report_date.isoformat(), "ocr-v2-edit1")
@@ -1930,7 +1950,7 @@ elif st.session_state.page == "summary":
                         progress_bar.progress(float(value), text=message)
                     try:
                         digest = labor_welfare_summary.build_digest(
-                            labor_bytes, labor_report_date, progress=labor_progress
+                            labor_bytes, labor_report_date, progress=labor_progress, corrections=labor_cases
                         )
                         st.session_state["labor_cached_digest"] = digest
                         st.session_state["labor_cached_key"] = labor_key
@@ -2014,6 +2034,9 @@ elif st.session_state.page == "summary":
                                     except Exception as exc:
                                         st.error(f"수정 내용을 저장하지 못했습니다. 기존 결과는 유지됩니다. {exc}")
                                     else:
+                                        st.session_state["labor_cases"] = labor_welfare_summary.remember_corrections(
+                                            digest, updated, labor_cases
+                                        )
                                         st.session_state["labor_cached_digest"] = updated
                                         st.session_state.pop("labor_editing", None)
                                         st.rerun()
