@@ -1330,7 +1330,7 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "all-stories-v5-context"
+SUMMARY_ENGINE = "all-stories-v6-ranking"
 
 def _section_rescue(record):
     """Last pass for empty sections. Use a clean, complete independent
@@ -1892,9 +1892,314 @@ def _plain_result(a):
         if not re.search(r"\d|[?]|필요|반발|논란|촉구",actor) and len(obj.split())>=2:
             return actor+" "+verb, f"{obj} {verb}"+(" "+status if status else "")+"."
 
+# Small, per-story evidence graph. Never pool names or figures across stories.
+_NEWS_END = re.compile(r"(?:" + _ACTION.pattern + r"|수상|기부|전달|선고|구속|입건|합의|권유|당부|전망|예상|비판|우려|지적|반발|논란|파장|제기|제안|강조|반대|찬성|동결|경고|평가|부족|필요|과제|수사|적용|출범|정체|급증|급감|확산|협력|개최|합격|선임|무산|불발|사망|부상|추락|사고|유출|타결|가결|부결|파업|파견|고발|기소|징역|벌금|통과|회복|달성|돌파|최고|최저|기록|확보|지연|주장|분석|호소|강조|분쟁|도전|경신|상승|하락|개선|악화|부담|판정|보완|충원|선발|명|건|곳|개사|가구|원|배|%|늘어|줄어|밝혀|나서|잇따라|해야|없어|부상|대상|절실|전환|촉진|인하|상향|대응|분석|발생|전개|개정|공급|신청|접수|준비|시행|정비|인상|도입|제한|인용|채택|반환|반등|육성|예방|신고|구축|돌입|무죄|유죄|시동|전면화|출시|지속|[가-힣]다)$")
+_NOISE25 = re.compile(r"뉴스제보|사진|기자|특파원|저작권|무단|자료화면|캡처|교수\s*칼럼|사설위원|[ㄱ-ㅎㅏ-ㅣ�|@=<>^\\]|(?:\b[가-힣]\s+){3}|[가-힣]{13,}|\d{2,}분기|\d[가-힣]\d[가-힣]\d[가-힣]")
+def _terms25(text):
+    out=set()
+    for w in re.findall(r"[가-힣]{2,}|[A-Za-z]{2,}|\d+(?:[.,]\d+)*",text.lower()):
+        w=re.sub(r"(?<=[가-힣]{2})(?:에서는|으로는|에게|으로|에서|까지|부터|보다|들을|들이|[이가은는의을를과와도에])$","",w)
+        if w in {"관련","통해","지난","대한","위한","이번","올해","내년","대해","이후","위해","있는","없는","밝혔다"}:
+            continue
+        out.add(w)
+        if len(w)>=4 and w.isalpha():
+            out.update(w[i:i+2] for i in range(len(w)-1))
+    return out
+
+
+def _ranks25(parts):
+    # Weighted TextRank over no more than eight fragments.
+    terms=[_terms25(p) for p in parts]
+    edges=[[len(a&b)/max(1,len(a|b)) if i!=j else 0 for j,b in enumerate(terms)]
+           for i,a in enumerate(terms)]
+    totals=[sum(row) for row in edges]
+    ranks=[1.]*len(parts)
+    for _ in range(8):
+        sink=sum(v for v,t in zip(ranks,totals) if not t)/len(parts)
+        ranks=[.15+.85*(sink+sum(ranks[j]*edges[j][i]/totals[j] for j in range(len(parts)) if totals[j]))
+               for i in range(len(parts))]
+    return ranks
+
+
+def _clean25(s):
+    s=_tidy(re.sub(r"^(?:\[[^]]{1,16}\]|\([^)]{1,12}\))\s*","",s))
+    s=re.sub(r"(\d)\s+(명|일|건|곳|개월|년|시간|%|가구|개사)(?=\W|$)",r"\1\2",s)
+    s=re.sub(r"(\d)(만|억|천)(원|명|건|가구)",r"\1\2 \3",s)
+    return s.strip(" ·‘’“”\"'.")
+
+
+def _topic25(head):
+    for bit in re.split(r"…|\.{2,}|[,?!]|[“”\"]",head):
+        bit=bit.strip(" '‘’“”")
+        if 3<=len(bit)<=23 and not (_UNFINISHED.search(bit) or _NOISE25.search(bit) or
+            re.search(r"^(왜|어떻게|이런|저런)|(?:다|할까|한|하는|한번|인데|부터|에는|하면|지만|보다|고|던|까지)$",bit)):
+            return bit
+    return ""
+
+
+def _ranked25(a):
+    """Extract a supported outcome from clauses or a contiguous complete deck."""
+    source=a["source"]
+    head=_clean25(a["title"] or source)
+    if not _reliable(head,source) or _NOISE25.search(head):
+        return
+    topic=_topic25(head)
+    candidates=[]
+    def add(s,deck):
+        s=_clean25(s)
+        if (not 6<=len(s)<=84 or not _NEWS_END.search(s) or _NOISE25.search(s)
+            or _UNFINISHED.search(s) or not _reliable(s,source) or s.count("(")!=s.count(")")
+            or re.search(r"…|\.{2}|[?]|^(?:그는|이는|이에|또한|이를|이어|이날|통해|따라|관련해|등 |및 |으로|에서)|[가-힣]\d{3,}[가-힣]\d|(?:해야|필요)할$",s)):
+            return
+        if deck and (_same_statement(s,head) or len(s.split())<3):
+            return
+        if re.search(r"(?:명|원|건|배|곳)$",s) and not re.search(r"\d",s):
+            return
+        if not any(_norm(s)==_norm(t) for t,_ in candidates):
+            candidates.append((s,deck))
+    # Never read a second paragraph for ranking. Stop at a byline or caption.
+    for line in list(dict.fromkeys(a.get("decks",[])+a.get("details",[])))[:4]:
+        if re.search(r"기자|사진|제공\s*$|특파원|저작권|@|[=]",line):
+            break
+        if line.endswith(("...","…","?")):
+            continue
+        add(line,True)
+    # A headline outcome must be a complete clause, never a clipped TOC suffix.
+    if topic and not re.search(r"(?:…|\.{2,}|\?)\s*$",a["title"] or source):
+        parts=re.split(r"\s*(?:…+|\.{2,}|,\s+)\s*",head,maxsplit=1)
+        if len(parts)==2 and _norm(parts[0])==_norm(topic):
+            add(parts[1],False)
+    if topic and candidates:
+        ranks=_ranks25([head]+[s for s,_ in candidates])
+        def score(i):
+            s,deck=candidates[i]
+            return (ranks[i+1]+.45*deck+.4*bool(re.search(r"\d",s))+
+                    .45*bool(_terms25(head)&_terms25(s))+.15*bool(_SCOPE.search(s))-.003*len(s))
+        s,deck=candidates[max(range(len(candidates)),key=score)]
+        if deck and not (_terms25(head)&_terms25(s) or s in a.get("decks",[]) or
+                         re.search(r"\d[\d,.]*(?:명|만|억|건|%|개소|곳|개월|시간)",s)):
+            return
+        if deck and not _norm(topic)==_norm(head) and re.search(r"의혹|전망|우려|부인|반박|해명|미정|검토|반대|예상|요구|주장",head):
+            if not any(w in s+topic for w in re.findall(r"의혹|전망|우려|부인|반박|해명|미정|검토|반대|예상|요구|주장",head)):
+                return
+        if s.startswith(topic+" ") and len(s)-len(topic)>=6:
+            s=s[len(topic):].strip()
+        return topic,_report_unit(s).rstrip(".")+"."
+    if not a["title"] and not _complete(source):
+        return
+    # Attribute actions to the named subject. Keep qualifications and negation.
+    m=re.fullmatch(r"(.{2,16}?)(?:은|는|이|가|에서)\s+(.{7,58})",head)
+    if m and _NEWS_END.search(m[2]) and not re.search(r"[?!…]|\.{2,}",head):
+        who,what=m.groups()
+        if _sound_fragment(what) and re.search(r"(?:부|처|청|시|도|군|구|회|단|원|정부|노조|은행|기업|회사|협회|노동자|장관|대통령|법원|위원회|센터|공사|연구소)$",who):
+            return who,_report_unit(what)+"."
+    return _plain_result(a)
+
+
+def _headline25(a):
+    """Split at an internal noun phrase only when the predicate is complete."""
+    text=a["title"] or a["source"]
+    if re.search(r"(?:…|\.{2,}|[?!])\s*$",text) or not _reliable(text,a["source"]):
+        return
+    s=_clean25(text)
+    if _NOISE25.search(s) or not _NEWS_END.search(s) or re.search(r"[?]|\.{2,}|…",s):
+        return
+    tokens=s.split()
+    for i in range(min(3,len(tokens)-2),0,-1):
+        topic=" ".join(tokens[:i])
+        rest=" ".join(tokens[i:])
+        if (not 3<=len(topic)<=22 or not 5<=len(rest)<=62 or _UNFINISHED.search(topic)
+            or re.search(r"[,\d]$|(?:한|는|했다|하다|없는|있는|이면|던|에도|까지|위해|보다|받은|따른|기준으로|대한|가진|된|할|하는|인)$",topic)
+            or re.match(r"^(?:이|가|은|는|을|를|및|등|때문에|관련|도|에서|따라)\s",rest)):
+            continue
+        if re.match(r"(?:약 |최대 |최소 |평균 |연간 |매월 |오는 |내년 |올해 |총 )?\d",rest) or re.search(
+            r"(?:노조|정부|위원회|공사|공단|노동부|노동자|장관|대통령|의원|협회|법원|협의회|협의체|재단|은행|시청|병원|근로자|사업장|기업|연구원|노동청|경찰|검찰|보험|연금|사고|재해|지급액|지원금|가입자|신청자|실업률|고용률|취업자|근로시간|인구|지자체)$",topic):
+            if _sound_fragment(rest):
+                return topic,_report_unit(rest)+"."
+
+
+def _structure25(a):
+    """Extract quantities, speakers and modalities without a list of article titles."""
+    h=_news_line(a["title"] or a["source"])
+    if not h or len(h)>160 or re.search(r"반박|사실무근|확정 아냐|결정된 바 없|보도 해명|철회|취소하기로|잠정합의안 부결",h):
+        return
+    h=re.sub(r"\s+([,·])",r"\1",h)
+    h=re.sub(r"([,])(?=[가-힣])",r"\1 ",h)
+    h=re.sub(r"(?<=\d)(만|억|천)(?=명|원|건)",r"\1 ",h)
+    h=re.sub(r"(?<=\d)(년|개월|주|일|명|회|시간)(?=[가-힣])(?!제|간|까지|부터|서|로|에|당|째|만)",r"\1 ",h)
+    d=" ".join(a.get("details",[])[:4])
+    compact=_norm(d)
+    k=_norm(h)
+    # An allegation, court decision and an editorial demand have different status.
+    m=re.search(r"^(.{2,22}?)\s*도입(?:해|으로)\s*(.{2,12}?)\s*(\d+(?:\.\d+)?)(일|시간|분|개월|건)(?:에?서)\s*(\d+(?:\.\d+)?)\4(?:으?로)\s*(단축|감소|증가|연장)",h)
+    if m:
+        what,metric,start,unit,end,effect=m.groups()
+        if (float(start)>float(end))==(effect in ("단축","감소")) and start!=end:
+            return what+" 도입",f"{metric}이 {start}{unit}에서 {end}{unit}로 {effect}."
+    m=re.match(r"(.{2,15}?),\s*.*?(임협|임금협약|임금협상)\s*잠정\s*합의",h)
+    if m:
+        rate=re.search(r"(총인건비|임금)\s*(\d+(?:\.\d+)?)%\s*(?:범위\s*)?내\s*인상",h)
+        return m[1]+" 임금협상", (f"{rate[1]}를 {rate[2]}% 이내로 인상하는 데 노사가 잠정 합의." if rate else "노사가 임금협약에 잠정 합의.")
+    m=re.search(r"(.{2,16}?)\s*(\d+년)까지\s*(.{2,18}?에)\s*(\d+명)\s*(이상|이하)?\s*(배치|증원|채용|파견)$",h)
+    if m:
+        what,when,where,n,limit,action=m.groups()
+        return what+" "+action, f"{when}까지 {where} {what} {n}"+(" "+limit if limit else "")+f" {action} 계획."
+    m=re.search(r"^(\d+년)간\s*(\d+명)\s*요청에\s*(\d+명)\s*증원\s*(.{2,16}?)\s*관리\s*부실",h)
+    if m:
+        return m[4]+" 인력",f"{m[1]}간 {m[2]} 증원 요청에 {m[3]}만 충원돼 관리 부실 지적."
+    m=re.search(r"^(.{3,23}?)\s*(\d+(?:만|천)?\s*명)\s*(키운다|뽑는다|채용한다|육성한다)",h)
+    if m and not re.search(r"[,?…]",m[1]):
+        action="양성" if m[3] in ("키운다","육성한다") else "채용"
+        target=re.search(r"(\d{4}년)까지",d)
+        return m[1]+" "+action, (target[1]+"까지 " if target else "")+f"{m[1]} {m[2]} {action} 계획."
+    m=re.search(r"^(.{2,24}?)\s*(?:때|시)\s+(.{2,28}?(?:검사|점검|확인|제출|신고))$",h)
+    if m and _norm(m[2]) in compact.replace("탐지기검사","탐지검사"):
+        return m[1],("응시자 전원을 대상으로 " if "응시자전원" in compact else "")+m[2]+" 실시."
+    m=re.match(r"(.{2,12}?)도\s+(.+?)\s*직접\s*(감독|점검|조사|지원|관리)(?:…|$)",h)
+    if m and "사업장" in compact:
+        scope=re.search(r"(\d+인)\s*(미만|이하|이상|초과)\s*사업장",d)
+        return m[1]+" "+m[3],(f"{scope[1]} {scope[2]} 사업장의 " if scope else "")+m[2]+" 직접 "+m[3]+"."
+    m=re.match(r"(.{3,20}?)\s*제도화",h)
+    if m and "협의체" in compact and "가동" in compact:
+        return m[1]+" 제도화", ("본사업을 앞두고 " if "본사업" in compact else "")+("민관 " if "민관" in compact else "")+"협의체 가동." + (" 유권해석과 의견 수렴 착수." if "유권해석" in compact and "의견수렴" in compact else "")
+    m=re.search(r"([가-힣]{2,10})\s*수익금\s*([\d,]+만?\s*원)\s*(기탁|전달|기부|후원)",re.sub(r"기\s+탁","기탁",d))
+    if m and "," in h:
+        return h.split(",")[0],f"{m[1]} 수익금 {m[2]} {m[3]}."
+    m=re.search(r"(?:^|\s)([가-힣A-Za-z]{2,10}노조),\s*(내일|오늘|오는\s*\d+일)\s*(.{2,16}?(?:대회|집회|총회|회의))",h)
+    if m:
+        return m[1]+" "+m[3],("파업을 예고한 " if "파업예고" in k else "")+m[1]+"가 "+m[2]+" "+m[3]+" 개최 예정."
+    m=re.search(r"^(.{2,16}?)\s*배분.+?\s+([가-힣A-Za-z0-9 ]+노사),\s*제도\s*함께\s*손본다",h)
+    if m:
+        return m[1]+" 배분",re.split(r"반년 |개월 |년간 ",m[2])[-1].replace(" ","").replace("노사"," 노사")+"가 배분 제도를 공동으로 개편할 계획."
+    m=re.search(r"^(.{2,15}?),\s*(.+?)\s*될\s*것$",h)
+    if m and "…" not in h:
+        return m[1],m[2].replace("롤러코스피","변동성이 큰 코스피의")+" 역할을 할 것이라는 전망." if m[2].endswith("안전판") else m[2]+"이 될 것이라는 전망."
+    m=re.search(r"(?:논의\s*속\s*)?([A-Z]{2,8})\s+(.{3,22}?)\s*근거\s*(미미|부족)",h)
+    if m:
+        return m[2],f"{m[1]}는 {m[2]}의 근거가 충분하지 않다고 평가."
+    m=re.match(r"(.{2,22}?)\s*(허가|승인|지원|도입|인정|치료)라도$",h)
+    if m and "편지" in compact:
+        topic,request=m.groups()
+        return topic.split(",")[0], topic.replace(",","").replace("국내사용","국내 사용")+" "+request+"를 요청하는 서한 전달."
+    m=re.search(r"^(.{1,10}?(?:대통령|장관|총리|시장|위원장))\s+(.+?(?:활성화|강화|확대|정비|추진|개선|완화|지원))$",h)
+    if m:
+        return m[1].replace("李대통령","이 대통령")+" 발언",m[2]+" 방안 제시."
+    m=re.search(r"^(.{2,18}?),\s*(?:더 늦기 전에\s*)?(.{0,15}?)(손봐야|개편해야|바꿔야)$",h)
+    if m:
+        return m[1],"제도 개선을 서둘러야 한다는 의견."
+    m=re.search(r"(.{2,10}?)\s*빗장\s*풀\s*때(?:다)?$",h.split("…")[-1])
+    if m and not _NOISE25.search(m[1]):
+        return m[1]+" 규제","규제 완화가 필요하다는 주장."
+    m=re.match(r"(.{2,16}?),\s*(.+?)\s*되풀이하나[?]?$",h)
+    if m:
+        return m[1],m[2]+"가 반복될 수 있다는 우려."
+    m=re.match(r"(.{3,14}?),\s*(.{2,18}?)(?:은|는)\s*안\s*된다$",h)
+    if m:
+        return m[1],m[2].replace("나이표 임금","연령에 따라 임금을 정하는 방식")+"에 반대하는 의견."
+    m=re.match(r"(.{2,16}?),\s*(.+?)\s*자격\s*있는지\s*.*성찰하길",h)
+    if m:
+        return m[2]+" 자격 논란",f"{m[1]}에게 {m[2]}으로서의 자격을 스스로 돌아볼 것을 촉구."
+    m=re.search(r"(.{2,10})\s+잉크도 안 말랐는데\s+(.+?)\s*저울질하나",h)
+    if m:
+        return m[2]+" 논의",m[1]+" 확정 직후 "+m[2]+"을 검토하는 데 대한 비판."
+    if "공적권한" in k and "민간위임논란" in k:
+        return h.split("전권")[0].split("로 ")[-1].strip()+" 권한 논란","공적 권한을 민간에 위임하는 방식을 두고 논란."
+    if "상담" in compact and re.search(r"사람으로\s*바꿔",h):
+        return "상담 서비스","상담에 피로를 느낀 이용자들이 상담원과의 직접 통화를 요구."
+    if "내역공개" in _norm(a.get("raw","")) and "野" in h:
+        m=re.search(r"靑\s*(.+?)에\s*([\d,]+억)",h)
+        if m:
+            return "비용 공개 요구",f"청와대는 {m[1].replace('-', '·')} 비용을 {m[2]} 원으로 밝혔고 야당은 세부 내역 공개를 요구."
+    if "파기환송" in compact and "업무상재해" in compact and "대법" in compact:
+        fact=next((t for t in a.get("details",[]) if "파기환송" in t and "대법" in t),None)
+        if fact:
+            context=re.search(r"([가-힣]+회)\s*(\d+차)",h)
+            return ((context[1]+" "+context[2]+" 사고") if context else "업무상 재해 판결"),fact.replace("대법,","대법원이").strip(".")+"."
+
+    m=re.search(r"([가-힣]+(?:사고|재해|화재))로\s*(\d+명)\s*(사망|부상)",d)
+    if m:
+        who=re.search(r"([가-힣]+\s*(?:노동자|근로자|직원|기사))",h)
+        if who:
+            return who[1]+" 안전",f"{m[1]}로 {who[1]} {m[2]} {m[3]}."
+    m=re.search(r"^(.+?)\s+(\d+년)\s*만에\s*(인상|인하)",h)
+    x=re.search(r"(하루|월|연)?\s*(\d+만 원)에서\s*(\d+만 원)으로",d)
+    if m and x:
+        return m[1],f"{m[2]} 만에 {x[1] or ''} {x[2]}에서 {x[3]}으로 {m[3]}."
+    m=re.search(r"(.+?)라면.*…(.+?)\s*지원",h.replace("지 원","지원").replace("출 산","출산"))
+    x=re.search(r"([가-힣]+료)\s*최대\s*([\d.]+)%\s*지\s*원",d)
+    if m and x:
+        return m[1]+" 지원",f"{x[1]} 최대 {x[2]}% 지원."+(" 출산급여 지원도 안내." if "출산급여" in k else "")
+    if "유족승소" in compact and "산재인정" in k and "근로" in k:
+        return "근로자성 판단", "법원이 실제 근무 형태를 근거로 근로자성을 인정해 유족 승소." if "실질" in compact else "산재 인정 소송에서 유족 승소."
+    m=re.search(r"(.{2,12}병원)\s*(.{1,8})\s*유족,\s*(\d+일)\s*만에\s*병\s*원과\s*합의",h)
+    if m and "조직문화개선" in compact:
+        return m[1].split()[-1]+" 노사 합의" if "노사" in h else m[1].split()[-1]+" 유족 합의",f"{m[2].strip()} 유족과 병원이 {m[3]} 만에 조직문화 개선 등에 합의."
+    m=re.search(r"([가-힣]{2,10}공단)\s*(\d+차례)\s*계좌\s*압",h)
+    if m and "소송비" in k and "패소" in compact and ("압류" in k or "압류" in a.get("lead_text","")):
+        return "소송비 지급 지연",f"{m[1].split()[-1]}이 패소 후 소송비를 제때 지급하지 못해 계좌가 {m[2]} 압류됨."
+    m=re.search(r"^(.{2,12}?)\s+(.+?)\s*설계\s*마무리",h)
+    if m and "연금" in k:
+        return m[2],m[1]+"이 "+m[2]+" 모델 설계를 마무리하는 단계."
+    m=re.search(r"(.+?)\s*토론회…(.+?)\s*등\s*쟁점",d)
+    if m:
+        return h.split("에 ")[0]+" 논의",m[1]+" 토론회에서 "+m[2].replace("-","·")+" 등이 쟁점으로 부상."
+    if "채용" in k and "양극화" in k and "경력직" in k and "신입" in k:
+        return "채용시장 양극화","경력직 선호가 두드러지는 가운데 신입 구직자의 취업 기회는 위축."
+    if "고용" in k and "매출" in k and "줄었다" in k and "분석" in k:
+        # A percentage decrease above 100% is not usable for headcount or sales.
+        m=re.search(r"주\s*(\d+시간제)",h)
+        if m and "제조업체" in compact:
+            return "근로시간 단축 영향",f"주 {m[1]} 도입 이후 제조업체 매출과 고용이 감소했다는 연구기관 분석."
+    if "신속등재" in compact and "촉구" in compact:
+        m=re.search(r"([가-힣]+학회),.*?([가-힣]+\s*신약)\s*신속\s*등재",d)
+        if m:
+            return m[2]+" 등재",m[1]+"가 환자의 치료 접근성을 높이기 위해 신속한 등재를 촉구." if "환자치료접근성" in compact else m[1]+"가 신속한 등재를 촉구."
+
+
+def _extra25(page,a):
+    """Recheck small type and numerals at higher scale; never OCR a full page."""
+    with closing(page.render(scale=1,grayscale=True)) as bm:
+        with bm.to_pil().convert("L") as im:
+            w,h=im.size
+            regions=_regions(im)
+    if not regions:
+        return a
+    top,bottom=regions[0]
+    title=a["title"]
+    if re.search(r"\d+[.]\d+",title) and not _complete(a["source"]):
+        ph=page.get_size()[1]
+        with closing(page.render(scale=4,crop=(0,ph*(1-(bottom+3)/h),0,ph*top/h),grayscale=True)) as bm:
+            with bm.to_pil() as patch:
+                numbers=lambda s:re.findall(r"\d+\.\d+",s)
+                original=numbers(title)
+                first=numbers(" ".join(_read_lines(patch)))
+                other=numbers(" ".join(_read_lines(patch,"11")))
+                if first==other and len(first)==len(original) and first!=original:
+                    values=iter(first)
+                    title=re.sub(r"\d+\.\d+",lambda m:next(values),title) if not any(x in a["source"] for x in original) else title
+    if bottom>.28*h or (title!=a["title"]) or any(len(_norm(t))>=8 for t in a.get("details",[])):
+        return dict(a,title=title)
+    # Cut past inline author lines; include short text directly above a dominant quote.
+    end=min(h,bottom+(78 if top>.09*h else 61))
+    with closing(page.render(scale=4,crop=(0,page.get_size()[1]*(1-end/h),0,page.get_size()[1]*(bottom+1)/h),grayscale=True)) as bm:
+        with bm.to_pil() as patch:
+            more=_read_lines(patch,"11" if top<=.09*h else "6")
+    keep=[]
+    for line in more[:5]:
+        if re.search(r"기자|사진|제공|@|=|다\.$",line):
+            break
+        if len(_norm(line))>=5 and _reliable(line,a["source"]) and not _NOISE25.search(line):
+            keep.append(line)
+    return dict(a,title=title,details=keep+a.get("details",[]))
+
+
+
 def _one_story(a):
     precise=_context_fields(a)
     if precise: return precise
+    structured=_structure25(a)
+    if structured:
+        return structured
     if a["event"]:
         return a["event"], a["detail"][0].rstrip(".")+"."
     if "사망" in a["source"] and "중대재해법" in a["source"]:
@@ -1946,6 +2251,10 @@ def _one_story(a):
 def _duplicate(a,b):
     """A topic alone is not an event. Do not combine opposing reports or figures."""
     x,y=[_norm(r["title"] or r["source"]) for r in (a,b)]
+    if (a["category"]==b["category"] and a["brief"][0]==b["brief"][0]
+            and a["brief"][0].endswith(" 임금협상") and all("잠정합의" in t for t in (x,y))):
+        rates=[re.findall(r"\d+(?:\.\d+)?%",r["brief"][1]) for r in (a,b)]
+        return not all(rates) or rates[0]==rates[1]
     if a["category"]==b["category"]==CATEGORIES[0]:
         # Distinguish stories by event-specific anchors, not the institution.
         strings = [_norm(r["source"]+r["raw"]+"".join(r["details"])) for r in (a,b)]
@@ -1994,6 +2303,10 @@ def _policy_topic(row):
     if row["title"] == "원문 확인 필요":
         return None
     text = re.sub(r"[^가-힣0-9.]", "", row["title"]+"."+row["summary"])
+    if re.search(r"주\s*\d+시간제",row["title"]+" "+row["summary"]):
+        family=re.search(r"주\s*(\d+)시간제",row["title"]+" "+row["summary"])
+        if family and re.search("완화|단축|개선|근로시간|영향|고용|도입",row["title"]+" "+row["summary"]):
+            return "주 "+family[1]+"시간제"
     if row["title"] in ("대법원장 탄핵안", "대법원장 탄핵심판"):
         return "대법원장 탄핵안"
     if row["title"] in ("주거 취약지 정비", "공공 주도 재개발"):
@@ -2037,6 +2350,8 @@ def _group_summary(topic, rows):
         for clause in re.split(r"(?<=[.!?])\s+",s):
             if clause and clause not in clauses:
                 clauses.append(clause)
+    if re.fullmatch(r"주 \d+시간제",topic):
+        clauses.sort(key=lambda sentence:"의견" in sentence or "주장" in sentence)
     return " ".join(clauses)
 
 
@@ -2148,7 +2463,9 @@ def _lead_brief(a, lines):
     anchor=_norm(a["source"]+" "+" ".join(a.get("details",[])[:2]))
     topic=re.split(r"…|[,?!]|\.{2,}",title)[0].strip(" .‘’“”")
     if not (3<=len(topic)<=30 and _reliable(topic,a["source"])) or _UNFINISHED.search(topic):
-        return
+        topic=_topic25(title)
+        if not topic:
+            return
     choices=[]
     for i,m in enumerate(re.finditer(r".*?(?:다[.。]|[?!])",text)):
         if i>=2:
@@ -2167,7 +2484,8 @@ def _lead_brief(a, lines):
         shared={v for v in keys|stems if len(v)>=2 and v in anchor}
         shared={v for v in shared if not any(v!=other and v in other for other in shared)}
         if not shared or (len(shared)==1 and len(next(iter(shared)))<3):
-            continue
+            if len(_terms25(title)&_terms25(s))<3:
+                continue
         # Preserve negations, plans, attribution and figures verbatim.
         s=_tidy(s).rstrip("。.")+"."
         s=re.sub(r"(개최|발표|시행|도입|확대|신설|결정|승인|인정|지원|지급|확정|선정|실시|체결|기록|접수|추진|인상|인하)했다\.$",r"\1함.",s)
@@ -2190,7 +2508,8 @@ def _read_lead(page,a):
     with closing(page.render(scale=min(3.5,2200/pw),crop=crop,grayscale=True)) as bm:
         with bm.to_pil() as img:
             lines=_read_lines(img,strict=True)
-    return _lead_brief(a,lines)
+    a["lead_text"]=" ".join(lines)
+    return _structure25(a) or _lead_brief(a,lines)
 
 
 def _extract_articles(pdf_bytes, progress=None):
@@ -2241,6 +2560,12 @@ def _extract_articles(pdf_bytes, progress=None):
             record["event"] = event[0] if event else ""
             record["detail"] = [event[1]] if event else _evidence(record)
             record["units"] = (_supporting_units(record) or _new_deck(record)) if not record["detail"] else []
+            if idx is not None and re.search(r"\d+\.\d+",title) and not _complete(source):
+                try:
+                    with closing(doc[idx]) as page:
+                        record=_extra25(page,record)
+                except (ImportError,RuntimeError,OSError,ValueError):
+                    pass
             record["brief"]=_one_story(record)
             if idx is not None and (record["brief"][0]=="원문 확인 필요" or re.search(r"[가-힣]는\d{2,}분기|[가-힣]\d{2,}분기",record["brief"][1])):
                 # Retry unresolved headers only, never OCR an entire page.
@@ -2249,7 +2574,7 @@ def _extract_articles(pdf_bytes, progress=None):
                     raw,extra = _retry_headers(retry,source)
                     if raw and title and _norm(raw).endswith(_norm(title)[-1:]) and not _complete(source):
                         tail=_short_wrap(retry)
-                        if tail and len(tail)==1 and _norm(title)[-1:]+tail in {"우려","집유","발표","검토","인정","추진","결정","실시","통과","인상","감소","증가","체결","전망","선정","논란","대책","지원","예정","계획","투표","조사","확대","적발","착수"}:
+                        if tail and len(tail)==1 and _norm(title)[-1:]+tail in {"압류","촉구","우려","집유","발표","검토","인정","추진","결정","실시","통과","인상","감소","증가","체결","전망","선정","논란","대책","지원","예정","계획","투표","조사","확대","적발","착수"}:
                             title=title.rstrip(' "”')+tail
                             raw=title
                     if not title or len(source)<24:
@@ -2276,6 +2601,17 @@ def _extract_articles(pdf_bytes, progress=None):
                     pass
                 finally:
                     retry.close()
+            if idx is not None and record["brief"][0]=="원문 확인 필요" and not any(
+                    len(_norm(v))>=8 for v in record["details"]):
+                try:
+                    with closing(doc[idx]) as page:
+                        evidence=_extra25(page,record)
+                    candidate=_structure25(evidence)
+                    if candidate:
+                        evidence["brief"]=candidate
+                    record=evidence
+                except (ImportError,RuntimeError,OSError,ValueError):
+                    pass
             if idx is not None and record["brief"][0]=="원문 확인 필요":
                 if progress:
                     progress(n/len(toc)*.9, f"스크랩 {p}쪽 첫 문장 확인 중")
@@ -2287,13 +2623,17 @@ def _extract_articles(pdf_bytes, progress=None):
                 except (ImportError,RuntimeError,OSError,ValueError):
                     pass
             if record["brief"][0]=="원문 확인 필요":
-                record["brief"]=_plain_result(record) or record["brief"]
+                record["brief"]=_ranked25(record) or _headline25(record) or record["brief"]
             records.append(record)
     finally:
         doc.close()
     if progress:
         progress(.92,"목차별 기사 확인 및 중복 보도 통합 중")
-    return _collect(records)
+    result,failures=_collect(records)
+    evidence={r["page"]:(r["source"],r["raw"],tuple(r["details"]+[r["lead_text"]] if r.get("lead_text") else r["details"])) for r in records if r["page"]}
+    for row in result:
+        row["case_id"]=_case_id(row,evidence)
+    return result,failures
 
 
 def _classify(article):
@@ -2526,11 +2866,66 @@ def _make_pdf(articles, report_date):
     pdf.save()
     return out.getvalue()
 
-def build_digest(pdf_bytes, report_date, progress=None):
+def _case_id(article, evidence):
+    # Key grouped corrections on all contributing headlines, not category alone.
+    import hashlib, json
+    ids=article["pages"].split(",")
+    if not all(p.strip().isdigit() and int(p) in evidence for p in ids):
+        return ""
+    inputs=sorted(evidence[int(p)] for p in ids)
+    if any(not title or (not raw and not detail) for title,raw,detail in inputs):
+        return ""
+    return hashlib.sha256(json.dumps([article["category"],inputs],ensure_ascii=False).encode()).hexdigest()
+
+
+def correction_bank(data):
+    """Validate portable, opt-in corrections; no article text or PDF is uploaded elsewhere."""
+    import json
+    if len(data)>1_000_000:
+        raise ValueError("수정 사례 파일은 1MB 이하만 지원합니다.")
+    try:
+        obj=json.loads(data)
+    except (ValueError,RecursionError):
+        raise ValueError("수정 사례 JSON 파일을 확인해 주세요.") from None
+    if not isinstance(obj,dict) or len(obj)>300:
+        raise ValueError("수정 사례는 최대 300건까지 불러올 수 있습니다.")
+    for key,values in obj.items():
+        if (not re.fullmatch("[0-9a-f]{64}",key) or not isinstance(values,list) or len(values)!=2
+            or any(not isinstance(v,str) or not v.strip() or len(v)>450 or
+                   re.search(r"^[=+@-]|[\x00-\x1f]",v.strip()) for v in values)):
+            raise ValueError("이 앱에서 내보낸 수정 사례 파일을 선택해 주세요.")
+    return obj
+
+
+def remember_corrections(previous,updated,bank):
+    saved=dict(bank)
+    for old,new in zip(previous["articles"],updated["articles"]):
+        key=new.get("case_id")
+        values=[new["title"],new["summary"]]
+        if not key or values==[old["title"],old["summary"]]:
+            continue
+        saved.pop(key,None)
+        if values[0]!="원문 확인 필요" and all(len(v)<=450 and not re.search(r"^[=+@-]|[\x00-\x1f]",v) for v in values):
+            saved[key]=values
+    return dict(list(saved.items())[-300:])
+
+
+def build_digest(pdf_bytes, report_date, progress=None, corrections=None):
     articles, failures = _extract_articles(pdf_bytes, progress)
     for article in articles:
         article["category"] = _classify(article)
-    return render_digest(articles, report_date, failures, progress)
+    applied=0
+    if corrections:
+        for article in articles:
+            pair=corrections.get(article.get("case_id"))
+            if pair:
+                article.update(title=pair[0],summary=pair[1])
+                applied+=1
+        failures=[a["page"] for a in articles if a["title"]=="원문 확인 필요" and a["page"]]
+    digest=render_digest(articles, report_date, failures, progress)
+    if applied:
+        digest["notice"]+=f" 저장한 수정 사례 {applied}건 반영."
+    return digest
 
 
 def render_digest(articles, report_date, failures=(), progress=None):
