@@ -184,6 +184,70 @@ def go_efficiency():
     st.session_state.page = "efficiency"
 
 
+def _browser_report(payload):
+    """Validate browser data before using the existing report templates."""
+    if not isinstance(payload, dict) or type(payload.get("total")) is not int:
+        raise ValueError("결과 형식을 확인해 주세요.")
+    when = datetime.strptime(str(payload.get("date")), "%Y-%m-%d").date()
+    groups = payload.get("groups")
+    if not isinstance(groups, list) or not 1 <= len(groups) <= payload["total"] <= 300:
+        raise ValueError("목차와 결과 건수가 일치하지 않습니다.")
+    valid = set(labor_welfare_summary.CATEGORIES) | {"지역소식", "지역소식 등"}
+    seen, articles = set(), []
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("category"), str) or g["category"] not in valid:
+            raise ValueError("분야 이름을 확인해 주세요.")
+        pages = g.get("pages")
+        if (not isinstance(pages, list) or not pages or len(pages)>300 or
+                any(type(v) is not int or not 1 <= v <= 300 for v in pages) or
+                len(set(pages)) != len(pages) or seen.intersection(pages)):
+            raise ValueError("원문 쪽 번호가 중복됐거나 범위를 벗어났습니다.")
+        seen.update(pages)
+        for k,limit in (("title",52),("summary",400)):
+            v=g.get(k)
+            if (not isinstance(v,str) or not v.strip() or len(v)>limit or
+                    re.search(r"^[=+@-]|[\x00-\x08\x0b-\x1f]", v.strip())):
+                raise ValueError(f"PDF {pages[0]}쪽의 제목과 요약 길이, 첫 글자를 확인해 주세요.")
+        articles.append(dict(category=g["category"], page=pages[0],
+                             pages=", ".join(map(str,pages)), title=g["title"].strip(),
+                             summary=" ".join(g["summary"].split())))
+    if len(seen) != payload["total"]:
+        raise ValueError("누락된 목차 기사가 있습니다.")
+    return when, articles
+
+
+def _browser_mode():
+    browser = components.declare_component("labor_browser_ai",path=str(Path(__file__).resolve().parent / "browser_ai"))
+    value = browser(today=datetime.now(KST).date().isoformat(), key="labor_local_browser_v1", default=None)
+    if not value or (isinstance(value,dict) and value.get("reset")):
+        st.session_state.pop("labor_browser_files",None)
+        return
+    try:
+        day, articles = _browser_report(value)
+        cached = st.session_state.get("labor_browser_files")
+        if not cached or cached[0] != value:
+            result = labor_welfare_summary.render_digest(articles,day)
+            st.session_state["labor_browser_files"] = (value,result)
+        else:
+            result = cached[1]
+    except (TypeError,ValueError) as exc:
+        st.error(f"브라우저 요약을 확인해 주세요. {exc}")
+        return
+    except Exception:
+        st.error("파일을 만들지 못했습니다. 문장 길이와 특수 문자를 확인해 주세요.")
+        return
+    st.success(f"{day:%Y. %m. %d.} · 목차 {value['total']}건 · 통합 요약 {len(articles)}건")
+    if result.get("pdf_error"):
+        st.warning(result["pdf_error"])
+    for ext,label,mime in (("xlsx","엑셀","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                            ("pdf","PDF","application/pdf")):
+        if result.get(ext):
+            st.download_button(f"요약 {label} 다운로드",result[ext],
+                               file_name=f"근로복지공단_핵심요약_{day:%Y%m%d}.{ext}",
+                               mime=mime,key="browser_export_"+ext)
+    st.markdown(result["preview_html"],unsafe_allow_html=True)
+
+
 def go_summary():
     st.session_state.page = "summary"
 
@@ -1885,6 +1949,11 @@ elif st.session_state.page == "summary":
                 """,
                 unsafe_allow_html=True,
             )
+            if st.toggle("브라우저 AI 요약 사용 · 시험판", key="labor_use_browser_ai",
+                         help="이 PC에서 분석합니다. 끄면 기존 요약 화면으로 돌아갑니다."):
+                _browser_mode()
+                st.stop()
+
             def set_labor_cover_date():
                 uploaded = st.session_state.get("labor_pdf_uploader")
                 detected = labor_welfare_summary.cover_date(uploaded.getvalue()) if uploaded is not None else None
