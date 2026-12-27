@@ -111,7 +111,7 @@ def preview(groups):
             text = html.escape(title)
             if url:
                 text = f'<a target="_blank" rel="noopener noreferrer" href="{html.escape(url, quote=True)}">{text}</a>'
-            parts.append(f'<div class="kdi-line"><span class="kdi-square">■</span><div>{text}</div></div>')
+            parts.append(f'<div class="kdi-line">{text}</div>')
     return "".join(parts) + "</div>"
 
 
@@ -119,7 +119,7 @@ def plain_text(groups):
     """Use Windows line endings and UTF-8 BOM for Korean text editors."""
     sections = []
     for name, rows in groups.items():
-        sections.append("\r\n".join([name] + [f"■ {title}" for title, _ in rows]))
+        sections.append("\r\n".join([name] + [title for title, _ in rows]))
     return ("\r\n\r\n".join(sections) + "\r\n").encode("utf-8-sig")
 
 
@@ -135,7 +135,7 @@ def pdf(groups, fonts):
     canvas.setTitle("KDI 목차 요약")
     width, height = A4
     left, top, bottom = 35, height-36, 32
-    text_x = left+19
+    text_x = left
     available = width-text_x-left
     style = ParagraphStyle("KDI", fontName=regular, fontSize=11.4, leading=16, wordWrap="CJK")
     y = top
@@ -154,9 +154,6 @@ def pdf(groups, fonts):
                 canvas.drawString(left, y-12, name)
                 y -= 23
                 heading = False
-            canvas.setFillGray(.65)
-            canvas.rect(left+1, y-11, 7, 7, fill=1, stroke=0)
-            canvas.setFillGray(0)
             para.drawOn(canvas, text_x, y-h)
             if url:
                 canvas.linkURL(url, (text_x, y-h, width-left, y), relative=0, thickness=0)
@@ -180,8 +177,7 @@ def render(st, font_loader):
     }
     .kdi-index .kdi-heading {font-weight:800; margin:18px 0 5px;}
     .kdi-index .kdi-heading:first-child {margin-top:0;}
-    .kdi-index .kdi-line {display:flex; align-items:baseline; gap:14px; padding:3px 0; overflow-wrap:anywhere;}
-    .st-key-kdi_panel .kdi-index .kdi-square {color:#aaa !important; -webkit-text-fill-color:#aaa !important; font-size:14px;}
+    .kdi-index .kdi-line {padding:3px 0; overflow-wrap:anywhere;}
     .kdi-index a {text-decoration:none !important;}
     .kdi-index a:hover {text-decoration:underline !important;}
     </style>
@@ -230,9 +226,9 @@ def render(st, font_loader):
             return
         st.caption(" · ".join([f"총 {sum(map(len,groups.values()))}건"]+
                               [f"{name} {len(items)}건" for name,items in groups.items()]))
-        if state.get("groups") != groups or "txt" not in state:
+        if state.get("groups") != groups or state.get("layout") != "plain-v1":
             state.pop("xlsx", None)
-            state.update(groups=groups, txt=plain_text(groups), pdf=None)
+            state.update(layout="plain-v1", groups=groups, txt=plain_text(groups), pdf=None)
             try:
                 state["pdf"] = pdf(groups, font_loader())
             except Exception:
