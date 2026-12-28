@@ -12,7 +12,9 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen.canvas import Canvas
 
 
-SECTIONS = ("국내", "국제")
+SECTIONS = ("KDI 관련기사", "국내", "국제")
+SECTION_LABELS = {"kdi": SECTIONS[0], "kdi관련기사": SECTIONS[0],
+                  "국내": "국내", "국제": "국제"}
 
 
 def clean(value):
@@ -51,7 +53,16 @@ def read_articles(data):
                 if cols["title"] is None or cols["media"] is None:
                     continue
                 records = []
+                current_section = None
                 for row in rows:
+                    # A merged heading has only one populated cell. Keep its
+                    # section until the next marker, regardless of category.
+                    values = [clean(v) for v in row if v is not None and clean(v)]
+                    if len(values) == 1:
+                        marker = SECTION_LABELS.get(values[0].replace(" ", "").casefold())
+                        if marker:
+                            current_section = marker
+                            continue
                     def field(key):
                         i = cols[key]
                         return clean(row[i]) if i is not None and i < len(row) else ""
@@ -59,7 +70,9 @@ def read_articles(data):
                     if not title or (title.replace(" ", "") in aliases["title"] and media in aliases["media"]):
                         continue
                     category = field("category")
-                    section = "국제" if category.startswith(("국제", "해외", "세계", "글로벌")) else "국내"
+                    section = current_section or (
+                        "국제" if category.startswith(("국제", "해외", "세계", "글로벌")) else "국내"
+                    )
                     records.append({"포함": True, "구분": section, "매체명": media or "매체 미상",
                                     "기사 제목": title, "카테고리": category, "url": link(field("url"))})
                 if not records:
@@ -161,7 +174,7 @@ def render(st, font_loader):
     .kdi-index a:hover {text-decoration:underline !important;}
     </style>
     <div class="sub-page-container"><h2>4. KDI 목차 요약</h2>
-    <p>기사 목록 엑셀을 올리면 국내·국제별로 매체명과 기사 제목을 정리합니다.</p></div>
+    <p>기사 목록 엑셀을 올리면 KDI 관련기사·국내·국제로 나눠 매체명과 기사 제목을 정리합니다.</p></div>
     """, unsafe_allow_html=True)
     with st.container(key="kdi_panel"):
         upload = st.file_uploader("기사 목록 엑셀", type=["xlsx", "xlsm"], key="kdi_input")
@@ -169,7 +182,7 @@ def render(st, font_loader):
             st.session_state.pop("kdi_index_data", None)
             return
         data = upload.getvalue()
-        key = hashlib.sha256(data).hexdigest()
+        key = "sections-v2-" + hashlib.sha256(data).hexdigest()
         state = st.session_state.get("kdi_index_data")
         if not state or state["key"] != key:
             try:
@@ -182,7 +195,7 @@ def render(st, font_loader):
                 return
             st.session_state["kdi_index_data"] = state
         rows = state["rows"]
-        st.caption("국제·해외·세계·글로벌 카테고리는 국제로 분류합니다. 국내·국제 각 구분 안에서 엑셀 기사 목록의 행 순서를 그대로 유지합니다.")
+        st.caption("엑셀에 한 줄로 입력한 KDI 관련기사(또는 kdi), 국내, 국제 구분과 기사 순서를 유지합니다. 구분이 없으면 카테고리로 분류합니다.")
         with st.expander("목차 수정 · 기사 선택"):
             st.caption("포함을 해제하면 해당 기사가 빠집니다. 셀을 수정한 뒤 Enter를 누르면 아래 목차와 다운로드 파일에 반영됩니다.")
             table = [{k:v for k,v in row.items() if k!="url"} for row in rows]
