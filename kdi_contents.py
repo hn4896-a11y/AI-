@@ -140,7 +140,7 @@ def pdf(groups, fonts):
             _, h = para.wrap(available, height)
             if y-h-(23 if heading else 0)<bottom:
                 canvas.showPage()
-                y, heading = top, True
+                y = top
             if heading:
                 canvas.setFont(bold, 13)
                 canvas.drawString(left, y-12, name)
@@ -218,9 +218,9 @@ def render(st, font_loader):
             return
         st.caption(" · ".join([f"총 {sum(map(len,groups.values()))}건"]+
                               [f"{name} {len(items)}건" for name,items in groups.items()]))
-        if state.get("groups") != groups or state.get("layout") != "plain-v1":
+        if state.get("groups") != groups or state.get("layout") != "plain-v2":
             state.pop("xlsx", None)
-            state.update(layout="plain-v1", groups=groups, txt=plain_text(groups), pdf=None)
+            state.update(layout="plain-v2", groups=groups, txt=plain_text(groups), pdf=None)
             try:
                 state["pdf"] = pdf(groups, font_loader())
             except Exception:
