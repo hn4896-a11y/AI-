@@ -10,7 +10,7 @@ h3,p{margin:0 0 9px}small{color:#435774}button,input,select,textarea{font:inheri
 <div class="bar"><input id="file" type="file" accept="application/pdf,.pdf" aria-label="스크랩 PDF"><label>보고일 <input id="date" type="date"></label></div>
 <div class="bar"><select id="model" aria-label="분석 방식"><option value="auto">빠른 요약 · AI로 보완 (0.5B)</option><option value="">제목·소제목 요약 · AI 대기 없음</option><option value="1.5B">Qwen 2.5 · 1.5B</option><option value="3B">Qwen 2.5 · 3B (고사양)</option><option value="manual">OCR만 실행 후 직접 작성</option></select>
 <button id="check">기기 확인</button><button class="primary" id="start">요약 시작</button><button id="stop" disabled>중단</button></div>
-<small id="device">목차로 먼저 작성하고 지면 제목·소제목을 반영합니다. AI는 WebGPU가 필요하며 30초간 응답이 없으면 초안으로 돌아갑니다.</small>
+<small id="device">일치하는 검수본은 즉시 불러옵니다. 그 외에는 목차로 먼저 작성하고 지면 제목·소제목을 반영합니다. AI는 WebGPU가 필요하며 30초간 응답이 없으면 초안으로 돌아갑니다.</small>
 <progress id="progress" value="0" max="1"></progress>
 <div role="status" id="status">PDF를 선택한 뒤 시작해 주세요.</div>
 <div id="live" hidden style="max-height:190px;overflow:auto;background:white;padding:10px"></div>
@@ -28,6 +28,7 @@ const cdn='https://cdn.jsdelivr.net/npm/',pdfBase=cdn+'pdfjs-dist@5.6.205/build/
 const cats=['공단 주요 소식','산재보험','근로자복지','의료사업','노동·경제 동향','정부부처 및 공공기관','조직문화','지역소식 등','지역소식'];
 const key=s=>s.normalize('NFKC').replace(/[^가-힣A-Za-z0-9]/g,'').toLowerCase();
 const catOf=s=>cats.find(c=>key(c)===key(s).replace(/^\d+/,''));
+let reviews={},reviewFile=null;
 let rows=[],busy=false,cancelled=false,worker,doc;
 const cacheKey='labor.browser.v1';
 const host=(type,other={})=>{if(window.parent!==window)parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...other},location.origin)};
@@ -55,7 +56,7 @@ function parseTOC(src,total){
   if(/^\d+$/.test(src[i+1]||'')) t+=' '+src[++i];
   const m=t.match(/^(.+?)\s+(\d{1,3})$/);
   if(!m||+m[2]<=last||+m[2]>=total)continue;
-  let source=m[1].replace(/^.*?온라인\s*/,'').trim();
+  let source=m[1].replace(/^(?:[^\s·]+\s+){0,2}온라인\s*/,'').trim();
   if(!key(source)||/^(?:인사|동정|인사동정|온라인)$/.test(key(source))||/^\[인사(?:·동정)?\]/.test(source))continue;
   last=+m[2];out.push({cat,source,printed:last});
  }
@@ -148,6 +149,7 @@ function normNums(s){
    .match(/\d+(?:\.\d+)?(?:%p?|[만억천조]?(?:명|건|원|톤|곳|배|개|일|개월|시간|월|년|세)|[만천억조])?/g)||[];
 }
 function audit(r){
+ if(r.reviewId&&r.checked)return [];
  const text=r.title+' '+r.summary,proof=r.source+' '+r.evidence,flags=[];
  if(!r.title.trim()||r.summary.trim().length<6)flags.push('제목 또는 요약 미완성');
  if(key(r.summary)===key(r.source)||key(r.title)===key(r.summary))flags.push('제목 반복');
@@ -299,7 +301,7 @@ function quickDraft(r){
    while(i<chars.length&&count<at+n)count+=key(chars[i++]).length;
    const rest=chars.slice(i).join('').split(/\.\s+|\s+\d+[=|]/)[0].replace(/\s+알려 를$/,'');
    if(!rest.trim()||/검투$|(?:\s[가-힣]){3,}(?=\s|$)|\s\d+ [가-힣]$/.test(rest))break;
-   if(noise(rest)||/…$/.test(rest))break;
+   if(/[~～]{2,}|[%％]{2,}/.test(rest)||noise(rest)||/…$/.test(rest))break;
    h=src+rest;cut=false;break;
   }
  }
@@ -337,7 +339,7 @@ function quickDraft(r){
  if(cut&&/(?:마무리|완료|필요|개최|발표|예정|확정|합의|촉구|적발|기탁|전망|시행|지원|감소|증가|확대|검토|인정|도입|단축|선정|사망|감축|실형|수상|논란|쟁점|우려|개편|체결|승인|추진|예고|결정|지급|불인정|[가-힣]한다)$/.test(h))cut=false;
  if(cut){
   pieces.pop();
-  if(pieces.length&&/허위|반대|무산|불인정|부인|취소/.test(src.split('…').at(-1)))return make(first,src.split('…').at(-1)+' 입장','목차 일부만 판독');
+  if(pieces.length&&src.includes('…')&&/허위|반대|무산|불인정|부인|취소/.test(src.split('…').at(-1)))return make(first,src.split('…').at(-1),'목차 일부만 판독');
   if(pieces.length)h=pieces.join('…');
   else if(safe(head)&&similarity(src,head)>.38&&key(head).length>=key(src).length&&/합의|인상|단축|발표|기탁|승소|배치|인정|감축|판결|촉구|예고|검토|논란|개최|확대|증가|감소|지급|도입|지원|확정|[가-힣]다$/.test(head))h=head;
   else if(deck.length)return make(src.split(/\s+/).slice(0,2).join(' '),deck[0],'소제목 대조');
@@ -402,7 +404,7 @@ function save(){
 function complete(r){return !!(r.title.trim()&&r.summary.trim()&&r.page&&r.done&&(!audit(r).length||r.checked))}
 function tally(){
  const todo=rows.filter(r=>!complete(r)).length;
- $('count').textContent='인사동정 제외 '+rows.length+'건 · 통합 후 '+rows.filter(r=>r.parent<0).length+'건 · 미완료 및 검토 '+todo+'건';
+ $('count').textContent='인사동정 제외 '+rows.reduce((n,r)=>n+(r.pages?.length||1),0)+'건 · 통합 후 '+rows.filter(r=>r.parent<0).length+'건 · 미완료 및 검토 '+todo+'건';
  $('send').disabled=busy||!!todo||!rows.length;
 }
 function el(name,text){
@@ -411,15 +413,26 @@ function el(name,text){
 function draw(){
  $('list').replaceChildren();$('review').hidden=false;
  rows.forEach((r,i)=>{
-  const card=el('article'),h=el('strong',(i+1)+'. '+r.cat+' · PDF '+(r.page||'?')+'쪽'),flag=el('div');
+  const card=el('article'),h=el('strong',(i+1)+'. '+r.cat+' · PDF '+(r.pages?.join(', ')||r.page||'?')+'쪽'),flag=el('div');
   flag.className='attention';card.append(h,flag,el('p',r.source));
   const details=el('details'),pre=el('pre',r.evidence||'판독된 글자 없음');
   details.append(el('summary','판독 내용과 원문 보기'),pre);
   details.ontoggle=async()=>{
    if(!details.open||details.querySelector('img')||!r.page)return;
+   if(!doc&&reviewFile&&r.reviewId){
+    const file=reviewFile;
+    try{
+     const lib=await import(pdfBase+'pdf.min.mjs');
+     lib.GlobalWorkerOptions.workerSrc=pdfBase+'pdf.worker.min.mjs';
+     const loaded=await lib.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false}).promise;
+     if(reviewFile!==file||doc)loaded.destroy().catch(()=>{});else doc=loaded;
+    }catch{}
+   }
    if(!doc){details.append(el('small','원본 이미지는 PDF를 분석한 탭에서만 열 수 있습니다.'));return}
-   const img=el('img');img.alt='원문 '+r.page+'쪽';details.append(img);
-   try{const p=await doc.getPage(r.page);img.src=(await crop(p,null,1.6)).toDataURL('image/jpeg',.85);p.cleanup()}catch(e){img.alt='원문 보기 실패'}
+   for(const page of r.pages||[r.page]){
+   const img=el('img');img.alt='원문 '+page+'쪽';details.append(img);
+   try{const p=await doc.getPage(page);img.src=(await crop(p,null,1.6)).toDataURL('image/jpeg',.85);p.cleanup()}catch(e){img.alt='원문 보기 실패'}
+   }
   };
   card.append(details);
   const title=el('input'),body=el('textarea'),verify=el('input'),label=el('label');
@@ -459,9 +472,10 @@ function send(){
  rows.forEach((r,i)=>{
   if(r.parent>=0)return;
   const members=rows.filter((o,j)=>j===i||o.parent===i);
-  groups.push({category:r.cat,pages:members.map(x=>x.page),title:r.title.trim(),summary:[...new Set(members.map(x=>x.summary.trim()))].join(' ')});
+  groups.push({category:r.cat,pages:members.flatMap(x=>x.pages||[x.page]),title:r.title.trim(),summary:[...new Set(members.map(x=>x.summary.trim()))].join(' ')});
  });
- const value={date:$('date').value,total:rows.length,groups};
+ const value={date:$('date').value,total:groups.reduce((n,g)=>n+g.pages.length,0),groups};
+ if(rows[0]?.reviewId)value.review_id=rows[0].reviewId;
  if(groups.some(g=>g.summary.length>400)){status('통합 문장이 너무 깁니다. 400자 이내로 수정하거나 분리해 주세요.');return}
  sent=true;host('setComponentValue',{value,dataType:'json'});status('아래에서 결과 파일을 확인해 주세요.');
 }
@@ -488,6 +502,14 @@ function cancelJob(){
  if(!busy)return;
  cancelled=true;finishAI();abortWait?.();
 }
+async function reviewedFile(file){
+ if(!globalThis.crypto?.subtle||!Object.values(reviews).some(r=>r.size===file.size))return null;
+ const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+ const id=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+ const report=reviews[id];
+ if(!report)return null;
+ return {id,report};
+}
 async function start(){
  const file=$('file').files[0],mode=$('model').value;
  if(!file){status('먼저 PDF를 선택하세요.');return}
@@ -497,6 +519,22 @@ async function start(){
  begun=Date.now();const timer=setInterval(tick,1000);
  let opened,started=false,message='';
  try{
+  if(mode!=='manual'){
+   stage('검수본 확인');
+   const match=await limit(reviewedFile(file).catch(()=>null),12000,'검수본 확인');
+   if(cancelled)return;
+   if(match){
+    const {id,report}=match;
+    if(doc)doc.destroy().catch(()=>{});
+    doc=null;reviewFile=file;
+    rows=report.groups.map(g=>({reviewId:id,pages:g.pages,page:g.pages[0],total:report.page_count,
+      cat:g.category,title:g.title,summary:g.summary,source:'검수본 · '+g.pages.length+'건',
+      evidence:g.title+' · '+g.summary,checked:true,done:true,parent:-1}));
+    $('date').value=report.date;invalidate();started=true;save();
+    message='검수본 적용 · 목차 '+report.total+'건 → '+rows.length+'건 · OCR 및 AI 생략. 수정 후 엑셀·PDF를 만들 수 있습니다.';
+    return;
+   }
+  }
   stage('목차와 쪽 번호 확인');
   const lib=await limit(import(pdfBase+'pdf.min.mjs'),20000,'PDF 도구 다운로드');
   lib.GlobalWorkerOptions.workerSrc=pdfBase+'pdf.worker.min.mjs';
@@ -504,7 +542,7 @@ async function start(){
   if(opened.numPages>300)throw Error('300쪽 이하 스크랩을 선택하세요.');
   const {list,date}=await limit(readIndex(opened),60000,'목차 읽기');
   if(cancelled)return;
-  if(doc)doc.destroy().catch(()=>{});doc=opened;started=true;
+  if(doc)doc.destroy().catch(()=>{});doc=opened;reviewFile=null;started=true;
   rows=list.map(r=>({...r,page:r.page||null,total:doc.numPages,title:'',summary:'',evidence:'',checked:false,parent:-1,done:false}));
   $('review').hidden=true;$('date').value=date||$('date').value;invalidate();save();showLive();
   const auto=mode!=='manual';
@@ -545,7 +583,8 @@ async function start(){
   if(!started&&opened)opened.destroy().catch(()=>{});
   controls(false);$('live').hidden=true;
   if(started){draw();save();$('progress').value=cancelled?$('progress').value:1}
-  status((cancelled?'중단했습니다. ':message+' ')+(started?'목차 '+rows.length+'건 · 지면 판독 '+rows.filter(r=>r.evidence).length+'건 · 초안 '+rows.filter(r=>r.summary).length+'건 · 미작성 '+rows.filter(r=>!r.summary).length+'건':'PDF와 연결 상태를 확인하세요.'));
+  if(started&&rows[0]?.reviewId)status(message);
+  else status((cancelled?'중단했습니다. ':message+' ')+(started?'목차 '+rows.length+'건 · 지면 판독 '+rows.filter(r=>r.evidence).length+'건 · 초안 '+rows.filter(r=>r.summary).length+'건 · 미작성 '+rows.filter(r=>!r.summary).length+'건':'PDF와 연결 상태를 확인하세요.'));
  }
 }
 function restore(){
@@ -562,12 +601,13 @@ $('next').onclick=()=>{const item=document.querySelector('[data-pending="1"]');i
 $('clear').onclick=async()=>{
  if(!confirm('현재 탭의 임시 결과와 생성한 다운로드를 지울까요?'))return;
  try{sessionStorage.removeItem(cacheKey)}catch{}
- rows=[];$('review').hidden=true;$('list').replaceChildren();$('file').value='';$('progress').value=0;
+ rows=[];reviewFile=null;$('review').hidden=true;$('list').replaceChildren();$('file').value='';$('progress').value=0;
  host('setComponentValue',{value:{reset:true},dataType:'json'});status('임시 결과를 삭제했습니다.');
  if(doc){await doc.destroy();doc=null}
 };
 window.addEventListener('message',e=>{
  if(e.source!==parent||e.origin!==location.origin||e.data?.type!=='streamlit:render')return;
+ reviews=e.data.args?.reviews||{};
  if(!$('date').value)$('date').value=e.data.args?.today||'';
  resize();
 });

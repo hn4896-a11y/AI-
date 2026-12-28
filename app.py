@@ -218,12 +218,16 @@ def _browser_report(payload):
 
 def _browser_mode():
     browser = components.declare_component("labor_browser_ai",path=str(Path(__file__).resolve().parent / "browser_ai"))
-    value = browser(today=datetime.now(KST).date().isoformat(), key="labor_local_browser_v1", default=None)
+    value = browser(reviews=labor_welfare_summary.reviewed_reports(), today=datetime.now(KST).date().isoformat(), key="labor_local_browser_v1", default=None)
     if not value or (isinstance(value,dict) and value.get("reset")):
         st.session_state.pop("labor_browser_files",None)
         return
     try:
         day, articles = _browser_report(value)
+        review = labor_welfare_summary.reviewed_reports().get(value.get("review_id"))
+        if review and [g["pages"] for g in value["groups"]] == [g["pages"] for g in review["groups"]]:
+            for article in articles:
+                article["break_before"] = review.get("break_before")
         cached = st.session_state.get("labor_browser_files")
         if not cached or cached[0] != value:
             result = labor_welfare_summary.render_digest(articles,day)

@@ -3,6 +3,8 @@ from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 import re
+import hashlib
+import json
 import html
 
 from pypdf import PdfReader
@@ -1330,7 +1332,7 @@ def _new_deck(a):
     return []
 
 
-SUMMARY_ENGINE = "all-stories-v6-ranking"
+SUMMARY_ENGINE = "all-stories-v7-reviewed"
 
 def _section_rescue(record):
     """Last pass for empty sections. Use a clean, complete independent
@@ -2818,8 +2820,10 @@ def _make_pdf(articles, report_date):
         pdf.drawString(left+7, y-9, f"{number}. {category}")
         return y-18
 
-    style = ParagraphStyle("LaborBody",fontName=regular_font,fontSize=9.2,
-                           leading=13.2,textColor=navy,leftIndent=8.5,
+    page_break = articles[0].get("break_before")
+    gap = 7 if page_break else 4
+    style = ParagraphStyle("LaborBody",fontName=regular_font,fontSize=10.2 if page_break else 9.2,
+                           leading=15.6 if page_break else 13.2,textColor=navy,leftIndent=8.5,
                            firstLineIndent=-6.5,wordWrap="LTR")
     header()
     y = body_top
@@ -2830,8 +2834,8 @@ def _make_pdf(articles, report_date):
             title = rich_text(article["title"])
             summary = rich_text(article["summary"])
             paragraphs.append(Paragraph(f"• <b>{title}:</b> {summary}",style))
-        required = 25 + sum(para.wrap(body_width-5,page_height)[1]+4 for para in paragraphs)
-        if y<body_top and y-body_bottom < required <= body_top-body_bottom:
+        required = 25 + sum(para.wrap(body_width-5,page_height)[1]+gap for para in paragraphs)
+        if y<body_top and (number == page_break or y-body_bottom < required <= body_top-body_bottom):
             footer()
             header()
             y = body_top
@@ -2857,7 +2861,7 @@ def _make_pdf(articles, report_date):
                     pending[:0]=pieces[1:]
                     _,height=para.wrap(body_width-5,page_height)
                 para.drawOn(pdf,left+2,y-height)
-                y-=height+4
+                y-=height+gap
         pdf.setStrokeColor(rule)
         pdf.setLineWidth(.42)
         pdf.line(left,y,right,y)
@@ -2910,10 +2914,30 @@ def remember_corrections(previous,updated,bank):
     return dict(list(saved.items())[-300:])
 
 
+def reviewed_reports():
+    """A reviewed report belongs to the exact PDF, independent of its filename."""
+    path = Path(__file__).with_name("labor_reviewed.json")
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def build_digest(pdf_bytes, report_date, progress=None, corrections=None):
-    articles, failures = _extract_articles(pdf_bytes, progress)
-    for article in articles:
-        article["category"] = _classify(article)
+    signature = hashlib.sha256(pdf_bytes).hexdigest()
+    review = reviewed_reports().get(signature)
+    if review:
+        if progress:
+            progress(0.85, "원본과 일치하는 검수본을 불러오는 중")
+        failures, articles = [], []
+        for group in review["groups"]:
+            pages = ", ".join(map(str, group["pages"]))
+            case = hashlib.sha256((signature + ":" + pages).encode()).hexdigest()
+            articles.append(dict(group, page=group["pages"][0], pages=pages,
+                                 case_id=case, reviewed=True, break_before=review.get("break_before")))
+    else:
+        articles, failures = _extract_articles(pdf_bytes, progress)
+        for article in articles:
+            article["category"] = _classify(article)
     applied=0
     if corrections:
         for article in articles:
@@ -2967,7 +2991,10 @@ def render_digest(articles, report_date, failures=(), progress=None):
         "articles": articles,
         "failures": list(failures),
         "article_count": len(articles),
-        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복·연속 기사 및 관련 정책 보도 통합 후 {len(articles)}건. " + review_note + "목차와 제목·소제목을 중심으로 요약하고, 요약이 어려운 경우에만 기사 첫 1~2문장을 추가로 확인합니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다.",
+        "notice": f"인사동정 제외 목차 {sum(len(a['pages'].split(',')) for a in articles)}건 · 중복·연속 기사 및 관련 정책 보도 통합 후 {len(articles)}건. " + review_note + (
+            "원본과 일치하는 검수본을 반영했습니다. 쪽 번호는 PDF 기준입니다."
+            if articles[0].get("reviewed") else
+            "목차와 제목·소제목을 중심으로 요약하고, 요약이 어려운 경우에만 기사 첫 1~2문장을 추가로 확인합니다. 안전규칙 위반 보도는 지면 일부에서 사고 기간과 감독 결과 등을 추가로 확인합니다. 본문 전체는 OCR하지 않습니다. 근거 쪽 번호는 PDF 기준입니다. 원문 대조를 권장합니다."),
         "preview_html": "".join(preview_parts),
         "xlsx": xlsx_data,
         "pdf": pdf_data,
